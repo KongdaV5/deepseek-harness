@@ -92,6 +92,8 @@ function main(): void {
 
   // The exclusive staging directory serializes installs on the destination volume.
   mkdirSync(stagingDirectory, { mode: 0o700 })
+  const runtime = join(staging, 'Contents', 'Resources', 'runtime', 'primary-runtime')
+  let protectedRuntime = false
   let backedUp = false
   try {
     const upgrading = lstatSync(destination, { throwIfNoEntry: false }) !== undefined
@@ -102,30 +104,44 @@ function main(): void {
       }
     }
     // Electron's versioned framework symlinks are part of the signed bundle.
-    cpSync(source, staging, {
-      recursive: true, preserveTimestamps: true, verbatimSymlinks: true, force: false, errorOnExist: true,
-    })
+    if (process.env.DSH_INSTALL_NO_HFS_COMPRESSION === '1') {
+      cpSync(source, staging, {
+        recursive: true, preserveTimestamps: true, verbatimSymlinks: true, force: false, errorOnExist: true,
+      })
+    } else {
+      execFileSync('/usr/bin/ditto', ['--hfsCompression', source, staging], { stdio: 'inherit' })
+    }
     assertVerifiedCustomBundle(staging, 'staging copy')
+    // Python otherwise creates __pycache__ beside modules in the signed payload.
+    if (!lstatSync(runtime, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Expected a runtime directory at ${runtime}`)
+    protectedRuntime = true
+    execFileSync('/bin/chmod', ['-R', '-P', 'a-w', runtime], { stdio: 'inherit' })
     verifySignature(staging)
     if (upgrading) {
       renameSync(destination, backup)
       backedUp = true
     }
+    let replaced = false
     try {
       renameSync(staging, destination)
+      replaced = true
+      verifySignature(destination)
     } catch (installError) {
-      if (backedUp) {
-        try {
-          renameSync(backup, destination)
-        } catch (restoreError) {
-          throw new AggregateError([installError, restoreError],
-            `DS Harness install: replacement and rollback failed. The previous application is at ${backup}.`)
-        }
+      try {
+        if (replaced) renameSync(destination, staging)
+        if (backedUp) renameSync(backup, destination)
+      } catch (restoreError) {
+        const detail = backedUp ? `The previous application is at ${backup}.` : `Check ${destination}.`
+        throw new AggregateError([installError, restoreError],
+          `DS Harness install: replacement and rollback failed. ${detail}`)
       }
       throw installError
     }
   } finally {
     try {
+      if (protectedRuntime && lstatSync(staging, { throwIfNoEntry: false })?.isDirectory()) {
+        execFileSync('/bin/chmod', ['-R', '-P', 'u+w', runtime], { stdio: 'inherit' })
+      }
       rmSync(stagingDirectory, { recursive: true, force: true })
     } catch (error) {
       console.warn(`DS Harness install: could not clean staging directory at ${stagingDirectory}`, error)

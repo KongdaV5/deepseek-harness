@@ -581,6 +581,7 @@ export class CodexSubscriptionRuntime extends Service implements ExternalModelPr
       | 'bundledRuntimeVersion' | 'runtimeSelectionNote'
   > {
     const system = this.systemRuntime().runtime
+    const bundled = bundledCodexRuntime()
     return {
       runtimePreference: this.runtimeConfig?.snapshot().preference ?? 'auto',
       ...(this.activeRuntime === undefined ? {} : {
@@ -588,7 +589,7 @@ export class CodexSubscriptionRuntime extends Service implements ExternalModelPr
         runtimeVersion: this.activeRuntime.version,
       }),
       systemRuntimeAvailable: system !== undefined,
-      bundledRuntimeVersion: bundledCodexRuntime().version,
+      ...(bundled === undefined ? {} : { bundledRuntimeVersion: bundled.version }),
       ...(system === undefined ? {} : { systemRuntimeVersion: system.version }),
       ...(this.runtimeSelectionNote === undefined ? {} : { runtimeSelectionNote: this.runtimeSelectionNote }),
     }
@@ -976,17 +977,14 @@ export class CodexSubscriptionRuntime extends Service implements ExternalModelPr
     const preference = this.runtimeConfig?.snapshot().preference ?? 'auto'
     const system = this.systemRuntime()
     const bundled = bundledCodexRuntime()
-    const candidates = preference === 'bundled'
-      ? [bundled]
-      : preference === 'system'
-        ? system.runtime === undefined ? [] : [system.runtime]
-        : system.runtime === undefined ? [bundled] : [system.runtime, bundled]
-
-    if (preference === 'system' && candidates.length === 0) {
-      if (isCurrentStartup()) {
-        this.runtimeState = 'error'
-        this.statusError = system.unavailableReason ?? 'The verified system Codex runtime is unavailable.'
-      }
+    const candidates: CodexRuntimeDescriptor[] = []
+    if (preference !== 'bundled' && system.runtime) candidates.push(system.runtime)
+    if (preference !== 'system' && bundled) candidates.push(bundled)
+    if (candidates.length === 0) {
+      this.runtimeState = 'error'
+      this.statusError = preference === 'bundled'
+        ? 'Bundled Codex is unavailable. Select Auto or rebuild with DSH_CUSTOM_BUNDLE_CODEX=1.'
+        : system.unavailableReason ?? 'No verified System Codex found. Install ChatGPT or set DSH_CODEX_PATH.'
       throw new Error(this.statusError)
     }
     if (preference === 'auto' && system.runtime === undefined) {

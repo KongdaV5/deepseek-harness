@@ -25,7 +25,7 @@ kind: package-reference
 <a id="use-this-package"></a>
 ## 使用本包
 
-使用 Custom profile composition 与 Models 订阅控件。Verified System discovery 和固定 Bundled runtime 提供显式 auto/system/bundled 选项。不接纳 API key 替代或 hosted fallback。Account 或选定 model 不可用时明确失败；reconnect 不代表 login，也不授权 replay。
+使用 Custom profile composition 与 Models 订阅控件。自动模式优先使用验证通过的系统 Codex，若已打包内置版本则可回退。macOS arm64 自定义构建默认不内置 Codex，打包时设置 DSH_CUSTOM_BUNDLE_CODEX=1 可恢复。系统模式依次检查 DSH_CODEX_PATH、PATH、~/.local/bin/codex 和 /Applications 下的 ChatGPT。不接纳 API key 替代或 hosted fallback。Account 或选定 model 不可用时明确失败；reconnect 不代表 login，也不授权 replay。
 
 -----
 

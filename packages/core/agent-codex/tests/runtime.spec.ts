@@ -1,3 +1,4 @@
+import * as appServer from '../src/app-server.ts'
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -22,6 +23,11 @@ import { CODEX_MAPPING_RECORD, codexSubscriptionProjection, mappingSchema } from
 import { CodexIncompatibleError } from '../src/compatibility.ts'
 import type { CodexSessionMappingState } from '../src/types.ts'
 import { reportFixture } from './compatibility-fixtures.ts'
+
+function mockMissingBundledRuntime() {
+  const server: { bundledCodexRuntime(): CodexRuntimeDescriptor | undefined } = appServer
+  return vi.spyOn(server, 'bundledCodexRuntime').mockReturnValue(undefined)
+}
 
 function mappingStates(session: Session): CodexSessionMappingState[] {
   return session.snapshotEvents().flatMap((event) => {
@@ -377,6 +383,41 @@ describe('canonical Config runtime integration', () => {
     } finally {
       Object.defineProperty(h.runtime, 'runtimeConfig', { configurable: true, writable: true, value: configOwner })
     }
+  })
+
+  it.each(['auto', 'bundled'] as const)('reports missing runtimes for %s without spawning', async (preference) => {
+    const bundled = mockMissingBundledRuntime()
+    try {
+      const h = await harness(undefined, {
+        settingsDocument: { 'openai-codex-runtime': { preference } },
+        systemRuntime: { unavailableReason: 'Set DSH_CODEX_PATH' },
+      })
+      cleanups.push(h.cleanup)
+      const status = await h.runtime.status()
+      expect(status.runtime).toBe('error')
+      expect(status.error).toContain(preference === 'auto' ? 'DSH_CODEX_PATH' : 'DSH_CUSTOM_BUNDLE_CODEX')
+      expect(status.bundledRuntimeVersion).toBeUndefined()
+      expect(h.server.calls).toHaveLength(0)
+    } finally {
+      bundled.mockRestore()
+    }
+  })
+
+  it('uses verified System Codex without a native package', async () => {
+    const bundled = mockMissingBundledRuntime()
+    try {
+      const h = await harness(undefined, { systemRuntime: { runtime: systemCodex } })
+      cleanups.push(h.cleanup)
+      await expect(h.runtime.status()).resolves.toMatchObject({ runtime: 'ready', runtimeSource: 'system' })
+    } finally {
+      bundled.mockRestore()
+    }
+  })
+
+  it('falls back to bundled on system incompatibility in auto mode', async () => {
+    const h = await harness(undefined, { systemRuntime: { runtime: systemCodex }, missingSystemCapability: 'model/list' })
+    cleanups.push(h.cleanup)
+    await expect(h.runtime.status()).resolves.toMatchObject({ runtime: 'ready', runtimeSource: 'bundled' })
   })
 
   it('prefers the verified system runtime and discovers its catalog dynamically', async () => {

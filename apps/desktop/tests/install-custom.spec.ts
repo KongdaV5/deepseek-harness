@@ -36,16 +36,18 @@ const files = new Map<string, string>()
 const bundles = new Map<string, string>()
 const renameFailures = new Map<string, Error>()
 let installedBundleId: string
+let failDitto: boolean
 let invalidSignature: string | undefined
 
 beforeEach(() => {
   vi.resetModules()
   vi.resetAllMocks()
-  vi.stubGlobal('process', { ...process, platform: 'darwin' })
+  vi.stubGlobal('process', { ...process, platform: 'darwin', env: { ...process.env, DSH_INSTALL_NO_HFS_COMPRESSION: '0' } })
   vi.spyOn(console, 'log').mockImplementation(() => {})
   files.clear()
   bundles.clear()
   renameFailures.clear()
+  failDitto = false
   invalidSignature = undefined
   installedBundleId = plist.CFBundleIdentifier
   files.set(resource(source, 'custom-build.json'), customBuild)
@@ -65,7 +67,19 @@ beforeEach(() => {
     if (contents === undefined) throw new Error(`Unexpected read of ${String(path)}`)
     return contents
   })
+  function copyBundle(): void {
+    bundles.set(resource(staging, 'runtime/primary-runtime'), 'runtime')
+    bundles.set(staging, 'new')
+    files.set(resource(staging, 'app.asar'), '')
+    files.set(resource(staging, 'custom-build.json'), customBuild)
+  }
   vi.mocked(execFileSync).mockImplementation((command, args) => {
+    if (command === '/usr/bin/ditto') {
+      if (failDitto) throw new Error('ditto failed')
+      copyBundle()
+      return ''
+    }
+    if (command === '/bin/chmod') return ''
     if (command === 'codesign' && args?.at(-1) === invalidSignature) throw new Error('invalid staged signature')
     if (command === 'codesign') return ''
     if (command !== 'plutil') throw new Error(`Unexpected command ${command}`)
@@ -73,11 +87,7 @@ beforeEach(() => {
       ? { ...plist, CFBundleIdentifier: installedBundleId, CFBundleExecutable: 'DS Harness' }
       : plist)
   })
-  vi.mocked(cpSync).mockImplementation(() => {
-    bundles.set(staging, 'new')
-    files.set(resource(staging, 'app.asar'), '')
-    files.set(resource(staging, 'custom-build.json'), customBuild)
-  })
+  vi.mocked(cpSync).mockImplementation(copyBundle)
   vi.mocked(renameSync).mockImplementation((from, to) => {
     const origin = String(from)
     const target = String(to)
@@ -105,6 +115,41 @@ describe('Custom macOS installer', () => {
     await import('../scripts/install-custom.ts')
     expect(bundles.get(destination)).toBe('new')
     expect(renameSync).toHaveBeenCalledOnce()
+    expect(cpSync).not.toHaveBeenCalled()
+    expect(execFileSync).toHaveBeenCalledWith('/usr/bin/ditto', ['--hfsCompression', source, staging], { stdio: 'inherit' })
+    expect(execFileSync).toHaveBeenCalledWith('/bin/chmod', ['-R', '-P', 'a-w', resource(staging, 'runtime/primary-runtime')], { stdio: 'inherit' })
+    expect(execFileSync).toHaveBeenLastCalledWith('codesign', ['--verify', '--deep', '--strict', destination], { stdio: 'inherit' })
+  })
+
+  it('uses ordinary copying when compression is disabled', async () => {
+    process.env.DSH_INSTALL_NO_HFS_COMPRESSION = '1'
+    await import('../scripts/install-custom.ts')
+    expect(cpSync).toHaveBeenCalledWith(source, staging, expect.objectContaining({ verbatimSymlinks: true }))
+    expect(vi.mocked(execFileSync).mock.calls.some(([command]) => command === '/usr/bin/ditto')).toBe(false)
+  })
+
+  it('restores the backup when the installed signature fails', async () => {
+    invalidSignature = destination
+    await expect(import('../scripts/install-custom.ts')).rejects.toThrow(/invalid staged signature/u)
+    expect(bundles.get(destination)).toBe('previous')
+    expect(renameSync).toHaveBeenNthCalledWith(3, destination, staging)
+    expect(renameSync).toHaveBeenNthCalledWith(4, backup, destination)
+  })
+
+  it('stops before replacement when ditto fails', async () => {
+    failDitto = true
+    await expect(import('../scripts/install-custom.ts')).rejects.toThrow('ditto failed')
+    expect(cpSync).not.toHaveBeenCalled()
+    expect(renameSync).not.toHaveBeenCalled()
+    expect(bundles.get(destination)).toBe('previous')
+  })
+
+  it('withdraws an invalid first installation without a backup', async () => {
+    bundles.delete(destination)
+    invalidSignature = destination
+    await expect(import('../scripts/install-custom.ts')).rejects.toThrow(/invalid staged signature/u)
+    expect(bundles.has(destination)).toBe(false)
+    expect(bundles.has(backup)).toBe(false)
   })
 
   it('rejects a source without an ASAR even with valid metadata', async () => {
@@ -162,6 +207,7 @@ describe('Custom macOS installer', () => {
   })
 
   it('cleans its partially copied bundle if copying fails', async () => {
+    process.env.DSH_INSTALL_NO_HFS_COMPRESSION = '1'
     const copyError = new Error('copy failed')
     vi.mocked(cpSync).mockImplementationOnce(() => {
       bundles.set(staging, 'partial')

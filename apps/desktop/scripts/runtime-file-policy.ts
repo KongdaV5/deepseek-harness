@@ -7,10 +7,12 @@
  * @param path - Path relative to the production node_modules directory.
  * @param target - Platform and architecture of the Electron Node runtime.
  * @param officeEngine - Engine selected from the installed kit manifest.
+ * @param env - Desktop build switches.
  * @returns Omission reason, or undefined when the entry must be copied.
  */
 export function desktopRuntimeFileExclusion(
   path: string, target: { platform: NodeJS.Platform; arch: string }, officeEngine: string,
+  env: NodeJS.ProcessEnv = {},
 ): string | undefined {
   const parts = path.split(/[\\/]/u)
   if (parts.some(part => ['.bin', '.pnpm', '.modules.yaml', '.pnpm-workspace-state-v1.json'].includes(part))) {
@@ -27,6 +29,14 @@ export function desktopRuntimeFileExclusion(
     return 'replaced by the Linux Electron sharp distribution'
   }
   const entry = packageParts.slice(nameParts).join('/')
+  if (name === '@openai/codex-darwin-arm64' && target.platform === 'darwin' && target.arch === 'arm64'
+    && env.DSH_DESKTOP_CUSTOM === '1' && env.DSH_CUSTOM_BUNDLE_CODEX !== '1') return 'external System Codex'
+  if (name === '@deepseek-ai/libreoffice-kit') {
+    const platform = /^frame-forwarding\/prebuilds\/([^/]+-[^/]+)(?:\/|$)/u.exec(entry)?.[1]
+    if (platform !== undefined && platform !== `${target.platform}-${target.arch}`) return 'frame forwarding other platform'
+  }
+  if (name === 'zod' && /^src\/(?:v3|v4\/(?:classic|core|mini))\/tests(?:\/|$)/u.test(entry)) return 'Zod tests'
+  if (name === 'fast-uri' && /^test(?:\/|$)/u.test(entry)) return 'fast-uri tests'
   if (name.startsWith('@deepseek-ai/libreoffice-kit-')) {
     if (name !== `@deepseek-ai/libreoffice-kit-${officeEngine}`) return 'LibreOffice other platform'
   }

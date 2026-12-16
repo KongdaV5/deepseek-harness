@@ -357,7 +357,7 @@
       disabled: !!js "!['desktop', 'desktop-custom'].includes(ctx.get('profileContext')?.name ?? '') || !process.env.DSH_PRIMARY_RUNTIME"
       config:
         source: !!js process.env.DSH_PRIMARY_RUNTIME
-        root: !!js dshHomePath('dsh-runtimes', 'dsh-primary-runtime')
+        root: !!js "ctx.get('profileContext')?.name === 'desktop-custom' ? undefined : dshHomePath('dsh-runtimes', 'dsh-primary-runtime')"
 
     - id: skill-office
       name: '@deepseek-ai/dsh-skill-office'

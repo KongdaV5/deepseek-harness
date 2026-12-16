@@ -1,10 +1,11 @@
 /** Narrow JSON-RPC client for the pinned, package-local official Codex App Server. */
 
-import { createReadStream, existsSync, readFileSync } from 'node:fs'
+import { createReadStream, existsSync, realpathSync, readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { dirname, join, resolve } from 'node:path'
+import { homedir } from 'node:os'
+import { delimiter, isAbsolute, dirname, join, resolve } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol'
@@ -34,13 +35,24 @@ const codexPackage = JSON.parse(readFileSync(packageJsonPath, 'utf8')) as CodexP
 const codexTarget = CODEX_NATIVE_TARGETS[`${process.platform}-${process.arch}`]
 if (codexTarget === undefined) throw new Error(`Codex App Server does not support ${process.platform}-${process.arch}`)
 const packageRequire = createRequire(packageJsonPath)
-const nativePackageJsonPath = packageRequire.resolve(`${codexTarget.packageName}/package.json`)
-const nativeBinary = join(dirname(nativePackageJsonPath), 'vendor', codexTarget.triple, 'bin',
-  process.platform === 'win32' ? 'codex.exe' : 'codex')
-const asarPathMarker = '.asar/'
-const archivePathIndex = nativeBinary.lastIndexOf(asarPathMarker)
-const CODEX_BIN = resolve(archivePathIndex < 0 ? nativeBinary
-  : `${nativeBinary.slice(0, archivePathIndex)}.asar.unpacked/${nativeBinary.slice(archivePathIndex + asarPathMarker.length)}`)
+function nativePath(target: CodexNativeTarget): string | undefined {
+  let nativePackageJsonPath: string
+  try {
+    nativePackageJsonPath = packageRequire.resolve(`${target.packageName}/package.json`)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'MODULE_NOT_FOUND') return undefined
+    throw error
+  }
+  const nativeBinary = join(dirname(nativePackageJsonPath), 'vendor', target.triple, 'bin',
+    process.platform === 'win32' ? 'codex.exe' : 'codex')
+  const asarPathMarker = '.asar/'
+  const archivePathIndex = nativeBinary.lastIndexOf(asarPathMarker)
+  const path = resolve(archivePathIndex < 0 ? nativeBinary
+    : `${nativeBinary.slice(0, archivePathIndex)}.asar.unpacked/${nativeBinary.slice(archivePathIndex + asarPathMarker.length)}`)
+  return existsSync(path) ? path : undefined
+}
+
+const CODEX_BIN = nativePath(codexTarget)
 
 /** Safe App Server facts retained by the runtime; no protocol payload is logged. */
 export interface CodexServerIdentity {
@@ -83,9 +95,10 @@ export interface CodexAppServerConnection {
 }
 
 /** Describe the package-local runtime without consulting PATH.
- * @returns the pinned Bundled executable descriptor.
+ * @returns the pinned descriptor when installed.
  */
-export function bundledCodexRuntime(): CodexRuntimeDescriptor {
+export function bundledCodexRuntime(): CodexRuntimeDescriptor | undefined {
+  if (CODEX_BIN === undefined) return undefined
   return {
     source: 'bundled',
     version: codexPackage.version,
@@ -94,49 +107,67 @@ export function bundledCodexRuntime(): CodexRuntimeDescriptor {
   }
 }
 
-/** Discover only the signed Codex CLI embedded in the official ChatGPT app.
+function requireBundledRuntime(): CodexRuntimeDescriptor {
+  const runtime = bundledCodexRuntime()
+  if (!runtime) throw new Error('Bundled Codex is unavailable. Select Auto or rebuild with DSH_CUSTOM_BUNDLE_CODEX=1.')
+  return runtime
+}
+
+/** Discover signed macOS Codex binaries without running shell wrappers.
  * @returns verified System identity or a redacted availability diagnosis.
  */
 export function resolveSystemCodexRuntime(): SystemCodexRuntimeResolution {
-  if (process.platform !== 'darwin') return { unavailableReason: 'System Codex is available only in the macOS ChatGPT app.' }
-  const appPath = '/Applications/ChatGPT.app'
-  const cliBundle = join(appPath, 'Contents/Resources/codex-cli/CodexCLI.app')
-  const executablePath = join(cliBundle, 'Contents/MacOS/codex')
-  if (!existsSync(join(appPath, 'Contents/Info.plist')) || !existsSync(join(cliBundle, 'Contents/Info.plist'))
-    || !existsSync(executablePath)) {
-    return { unavailableReason: 'The official ChatGPT Codex runtime was not found in /Applications.' }
+  if (process.platform !== 'darwin') return { unavailableReason: 'System Codex requires macOS.' }
+  const root = '/Applications/ChatGPT.app/Contents/Resources/codex-cli'
+  const nested = '/CodexCLI.app/Contents/MacOS/codex'
+  const seen = new Set<string>()
+  for (const candidate of [
+    process.env.DSH_CODEX_PATH,
+    ...(process.env.PATH ?? '').split(delimiter).filter(isAbsolute).map(dir => join(dir, 'codex')),
+    join(homedir(), '.local/bin/codex'), root + nested, root + '/bin/codex',
+  ]) {
+    if (!candidate || !isAbsolute(candidate) || !existsSync(candidate)) continue
+    try {
+      const resolved = realpathSync(candidate)
+      const executablePath = resolved.endsWith('/codex-cli/bin/codex')
+        ? resolve(dirname(resolved), '..') + nested : resolved
+      if (seen.has(executablePath)) continue
+      seen.add(executablePath)
+      return { runtime: verifySystemBinary(executablePath) }
+    } catch {
+      // Broken links and untrusted candidates cannot mask later signed installations.
+      continue
+    }
   }
+  return { unavailableReason: 'No verified System Codex found. Install ChatGPT or set DSH_CODEX_PATH to a signed Codex binary.' }
+}
 
-  try {
-    if (readBundleId(join(appPath, 'Contents/Info.plist')) !== 'com.openai.codex'
-      || readBundleId(join(cliBundle, 'Contents/Info.plist')) !== 'com.openai.codex.cli') {
+function verifySystemBinary(executablePath: string): CodexRuntimeDescriptor {
+  const suffix = '/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'
+  let location = 'standalone'
+  if (executablePath.endsWith(suffix)) {
+    const appPath = executablePath.slice(0, -suffix.length)
+    const cliBundle = resolve(dirname(executablePath), '../..')
+    if (realpathSync(executablePath) !== executablePath
+      || readBundleId(join(appPath, 'Contents/Info.plist')) !== 'com.openai.codex'
+      || readBundleId(join(cliBundle, 'Contents/Info.plist')) !== 'com.openai.codex.cli'
+      || verifySignedIdentity(appPath, 'com.openai.codex').team !== '2DC432GLL2'
+      || verifySignedIdentity(cliBundle, 'codex').team !== '2DC432GLL2') {
       throw new Error('unexpected application identity')
     }
-    const app = verifySignedIdentity(appPath, 'com.openai.codex')
-    // The nested CodexCLI Info.plist uses com.openai.codex.cli, while its
-    // signed executable bundle identity is `codex`.
-    const cli = verifySignedIdentity(cliBundle, 'codex')
-    const binary = verifySignedIdentity(executablePath, 'codex')
-    if (!runFixedTool('/usr/bin/lipo', ['-archs', executablePath]).trim().split(/\s+/u).includes(process.arch === 'x64' ? 'x86_64' : process.arch)) {
-      throw new Error('unexpected executable architecture')
-    }
-    if (app.team !== '2DC432GLL2' || cli.team !== '2DC432GLL2' || binary.team !== '2DC432GLL2') {
-      throw new Error('unexpected signing authority')
-    }
-    const versionOutput = runFixedTool(executablePath, ['--version'])
-    const version = /^codex-cli\s+(\S+)\s*$/mu.exec(versionOutput)?.[1]
-    if (version === undefined) throw new Error('Codex CLI did not report a version')
-    return {
-      runtime: {
-        source: 'system',
-        version,
-        executablePath,
-        identity: `${app.identifier}:${cli.identifier}:${binary.team}:${version}`,
-      },
-    }
-  } catch {
-    return { unavailableReason: 'The installed ChatGPT Codex runtime failed official identity verification.' }
+    location = 'com.openai.codex'
   }
+  const binary = verifySignedIdentity(executablePath, 'codex')
+  if (!runFixedTool('/usr/bin/lipo', ['-archs', executablePath]).trim().split(/\s+/u).includes(process.arch === 'x64' ? 'x86_64' : process.arch)) {
+    throw new Error('unexpected executable architecture')
+  }
+  if (binary.team !== '2DC432GLL2') {
+    throw new Error('unexpected signing authority')
+  }
+  const versionOutput = runFixedTool(executablePath, ['--version'])
+  const version = /^codex-cli\s+(\S+)\s*$/mu.exec(versionOutput)?.[1]
+  if (version === undefined) throw new Error('Codex CLI did not report a version')
+  return { source: 'system', version, executablePath, identity: `${location}:codex:${binary.team}:${version}` }
 }
 
 /** Reverify the fixed distribution and hash its actual native binary, never a PATH command.
@@ -160,7 +191,8 @@ export async function inspectCodexRuntime(runtime: CodexRuntimeDescriptor): Prom
     hash.update(bytes)
   }
   return {
-    trustedLocationId: runtime.source === 'system' ? 'official-chatgpt-macos' : `package:@openai/codex:${codexTarget?.packageName}`,
+    trustedLocationId: runtime.source === 'bundled' ? `package:@openai/codex:${codexTarget?.packageName}`
+      : runtime.identity.startsWith('standalone:') ? 'signed-codex-macos' : 'official-chatgpt-macos',
     signer: runtime.source === 'system' ? 'codex:2DC432GLL2' : `locked-package:@openai/codex@${codexPackage.version}`,
     architecture: `${process.platform}-${process.arch}`,
     binaryFingerprint: hash.digest('hex'),
@@ -171,7 +203,7 @@ export async function inspectCodexRuntime(runtime: CodexRuntimeDescriptor): Prom
  * @param runtime - the binary identity pinned to this App Server connection.
  * @returns the executable and stdio App Server arguments.
  */
-export function codexServerArgv(runtime: CodexRuntimeDescriptor = bundledCodexRuntime()): readonly string[] {
+export function codexServerArgv(runtime: CodexRuntimeDescriptor = requireBundledRuntime()): readonly string[] {
   return [runtime.executablePath, 'app-server', '--stdio']
 }
 
@@ -244,7 +276,7 @@ export class CodexAppServerClient implements CodexAppServerConnection {
     home: string,
     cwd: string,
     callbacks: CodexServerCallbacks,
-    runtime: CodexRuntimeDescriptor = bundledCodexRuntime(),
+    runtime: CodexRuntimeDescriptor = requireBundledRuntime(),
   ): CodexAppServerClient {
     const child = spawn({
       argv: codexServerArgv(runtime),

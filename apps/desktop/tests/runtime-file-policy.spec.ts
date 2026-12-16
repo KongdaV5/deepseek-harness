@@ -170,3 +170,25 @@ it.each([
     expect(omitted === undefined).toBe(candidate === engine)
   }
 })
+
+it('externalizes Codex only for slim custom Apple Silicon builds', () => {
+  const mac = { platform: 'darwin' as const, arch: 'arm64' }
+  const custom = { DSH_DESKTOP_CUSTOM: '1' }
+  const path = '@openai/codex/node_modules/@openai/codex-darwin-arm64'
+  expect(desktopRuntimeFileExclusion(path, mac, '', custom)).toBeDefined()
+  expect(desktopRuntimeFileExclusion(path, mac, '')).toBeUndefined()
+  expect(desktopRuntimeFileExclusion(path, mac, '', { ...custom, DSH_CUSTOM_BUNDLE_CODEX: '1' })).toBeUndefined()
+  expect(desktopRuntimeFileExclusion(path, windows, '', custom)).toBeUndefined()
+  expect(desktopRuntimeFileExclusion('@openai/codex/package.json', mac, '', custom)).toBeUndefined()
+})
+
+it('retains target prebuilds and runtime imports alongside omitted tests', () => {
+  const root = '@deepseek-ai/libreoffice-kit/frame-forwarding/prebuilds/'
+  for (const path of [root + 'darwin-arm64', 'fast-uri/test/a.js', 'zod/src/v3/tests',
+    ...['classic', 'core', 'mini'].map(part => `zod/src/v4/${part}/tests/a.ts`)]) {
+    expect(desktopRuntimeFileExclusion(path, windows, '')).toBeDefined()
+  }
+  for (const path of [root + 'win32-x64/frame-forwarding.node', 'fast-uri/lib/utils.js', 'zod/src/v4/core/index.ts']) {
+    expect(desktopRuntimeFileExclusion(path, windows, '')).toBeUndefined()
+  }
+})

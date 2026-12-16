@@ -99,7 +99,7 @@ export interface CodexSubscriptionStatus {
   readonly runtimeVersion?: string
   readonly systemRuntimeAvailable: boolean
   readonly systemRuntimeVersion?: string
-  readonly bundledRuntimeVersion: string
+  readonly bundledRuntimeVersion?: string
   readonly runtimeSelectionNote?: string
   readonly account: CodexAccountState
   readonly login: 'idle' | 'signing-in'

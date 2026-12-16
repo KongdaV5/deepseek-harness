@@ -25,7 +25,7 @@ Run explicitly selected Codex models through the official App Server subscriptio
 <a id="use-this-package"></a>
 ## Use this package
 
-Use the Custom profile composition and the Models subscription controls. Verified System discovery and the pinned Bundled runtime supply the explicit auto/system/bundled choices. No API-key substitute or hosted fallback is admitted. An unavailable account or selected model fails visibly; reconnect does not imply login or authorize replay.
+Use the Custom profile composition and the Models subscription controls. Auto prefers verified System Codex and can fall back to Bundled when installed. Custom macOS arm64 builds omit Bundled unless built with DSH_CUSTOM_BUNDLE_CODEX=1. System checks DSH_CODEX_PATH, PATH, ~/.local/bin/codex and ChatGPT in /Applications in order. No API-key substitute or hosted fallback is admitted. An unavailable account or selected model fails visibly; reconnect does not imply login or authorize replay.
 
 -----
 

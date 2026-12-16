@@ -1,6 +1,6 @@
 /** Web application Office rows over a real Loader tree: skills, profile gating, Python, preset Office tools, and failure containment. */
 
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -63,8 +63,9 @@ async function boot(profile: string, primaryRuntime: (root: string) => string | 
   const root = await realpath(await mkdtemp(join(tmpdir(), 'dsh-desktop-office-rows-')))
   onTestFinished(() => rm(root, { recursive: true, force: true }))
   vi.stubEnv('DSH_HOME', join(root, 'home'))
-  vi.stubEnv('DSH_PRIMARY_RUNTIME', primaryRuntime(root))
-  const nodePath = join(root, 'primary-runtime', 'dependencies', 'node', 'bin', process.platform === 'win32' ? 'node.exe' : 'node')
+  const source = primaryRuntime(root)
+  vi.stubEnv('DSH_PRIMARY_RUNTIME', source)
+  const nodePath = join(source && source.startsWith(root + sep) ? source : join(root, 'primary-runtime'), 'dependencies', 'node', 'bin', process.platform === 'win32' ? 'node.exe' : 'node')
   await mkdir(dirname(nodePath), { recursive: true })
   await writeFile(nodePath, '')
   const workspace = join(root, 'workspace')
@@ -137,12 +138,19 @@ it('mounts packaged Desktop skills with the primary runtime Python beside the Of
 })
 
 it('selects the primary runtime Python and the Browser tab row in the desktop-custom profile', async () => {
-  const { ctx, root, entries } = await boot('desktop-custom', root => join(root, 'primary-runtime'))
+  const bundled = (root: string) => join(root, 'Harness.app', 'Contents', 'Resources', 'runtime', 'primary-runtime')
+  const { ctx, root, entries } = await boot('desktop-custom', bundled)
   expect(ctx.loader.resolve('workspace-dependencies').disabled).toBe(false)
   expect(ctx.loader.resolve('skill-office').fiber?.effectiveConfig).toStrictEqual({ pythonEnvironment: 'workspace-dependencies' })
   expect(ctx.loader.resolve('workspace-dependencies').fiber?.effectiveConfig).toEqual({
-    source: join(root, 'primary-runtime'), root: join(root, 'home', 'dsh-runtimes', 'dsh-primary-runtime'),
+    source: bundled(root),
   })
+  expect((await ctx.skills.list()).map(skill => skill.name)).toEqual(names)
+  const office = await ctx.skills.get('office')
+  expect(office?.resourceBase).toEqual({ kind: 'directory', path: join(assets, 'office').split(sep).join('/') })
+  expect(office?.content).toContain('`load_workspace_dependencies`')
+  expect(await readdir(dirname(bundled(root)))).toEqual(['primary-runtime'])
+  expect(ctx.officeKit.outputDirectory).toBe(join(root, 'home', 'office-kit', 'outputs'))
   expect(ctx.tools.getAll().map(tool => tool.name).sort()).toEqual([...OFFICE_TOOLS, 'load_workspace_dependencies'])
   const browser = loadOverlayPatches('desktop-office', fileURLToPath(new URL('../cordis.patch.yml', import.meta.url)))
     .flatMap(patch => patch.insert ?? []).find(row => row.id === 'ui-sidebar-browser')
