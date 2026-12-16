@@ -16,7 +16,7 @@ function object(value: SessionFormatJsonValue | undefined): SessionFormatJsonObj
  * @returns the event with target coordinates; unchanged events retain their identity.
  */
 export function remapV3References(event: SessionFormatEvent, seq: number, mapping: readonly number[]): SessionFormatEvent {
-  if (seq === event.seq) return event
+  if (seq === event.seq && event.type !== 'task/checkpoint') return event
   const reference = (value: SessionFormatJsonValue | undefined): number => {
     const source = sessionFormatCount(value, 'V3 source event reference')
     const target = mapping[source]
@@ -29,6 +29,20 @@ export function remapV3References(event: SessionFormatEvent, seq: number, mappin
   }
   let data = event.data
   switch (event.type) {
+    case 'task/checkpoint': {
+      const source = object(data)
+      const checkpoint = object(source['checkpoint'])
+      const steps = checkpoint['completedSteps']
+      if (!Array.isArray(steps)) throw new SessionFormatError('checkpoint requires completed steps')
+      const completedSteps = steps.map((value: SessionFormatJsonValue) => {
+        const step = object(value)
+        const evidence = object(step['evidence'])
+        if (evidence['kind'] !== 'tool-result') return step
+        return { ...step, evidence: { ...evidence, eventSeq: reference(evidence['eventSeq']) } }
+      })
+      data = { ...source, checkpoint: { ...checkpoint, completedSteps } }
+      break
+    }
     case 'command/done': {
       const source = object(data)
       if (source['sourceEventSeq'] !== undefined) data = { ...source, sourceEventSeq: reference(source['sourceEventSeq']) }

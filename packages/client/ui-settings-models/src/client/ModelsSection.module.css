@@ -13,16 +13,16 @@
 
 .title {
   margin: 0;
-  font-size: 16px;
-  line-height: 24px;
+  font-size: clamp(14px, calc(var(--dsh-content-font-size, 14px) + 2px), 22px);
+  line-height: max(24px, calc(1em + 8px));
   font-weight: 500;
   color: var(--dsw-alias-label-primary);
 }
 
 .intro {
   margin: 0;
-  font-size: 14px;
-  line-height: 22px;
+  font-size: clamp(12px, var(--dsh-content-font-size, 14px), 20px);
+  line-height: max(22px, calc(1em + 8px));
   color: var(--dsw-alias-label-tertiary);
 }
 

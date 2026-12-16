@@ -72,6 +72,31 @@ async function harness(config: LlmPiAi.Options): Promise<Context> {
 }
 
 describe('hand-declared providers', () => {
+  it('honors a WorkBuddy retry list excluding timeouts and empty responses', async () => {
+    const ctx = await harness({ providers: { workbuddy: {
+      api: 'openai-completions', baseURL: 'https://example.org/v1',
+      models: [{ id: 'test' }], retryPolicy: { mode: 'normal', retryableCodes: ['RATE_LIMIT', 'SERVER'] },
+    } } })
+    expect(ctx.llm.providerRetryPolicy('workbuddy')).toMatchObject({ mode: 'normal', retryableCodes: ['RATE_LIMIT', 'SERVER'] })
+  })
+
+  it('keeps a compatibility route callable while marking it as unavailable to new selections', async () => {
+    const ctx = await harness(gateway('http://127.0.0.1:8080/v1', {
+      selectable: false, llamaCppContextAdmission: { safetyMarginTokens: 4096, minimumOutputTokens: 1024 },
+    }))
+    expect(await ctx.llm.resolveModelInfo('acme-gateway', 'acme-large')).toMatchObject({ id: 'acme-large' })
+
+    expect(ctx.llm.listProviders()).toContainEqual(expect.objectContaining({
+      id: 'acme-gateway', name: 'Acme Gateway', selectable: false,
+    }))
+    expect(ctx.llm.listConfigurableProviders()).toContainEqual(expect.objectContaining({
+      provider: 'acme-gateway', selectable: false,
+    }))
+    expect(await ctx.llm.listModels('acme-gateway')).toEqual([
+      { provider: 'acme-gateway', id: 'acme-large', name: 'Acme Large', inputModalities: ['text'] },
+    ])
+  })
+
   it('serves a route pi-ai has never heard of from its own declaration', async () => {
     const server = await mockServer([{ events: textEvents }])
     const ctx = await harness(gateway(`${server.url}/v1`))

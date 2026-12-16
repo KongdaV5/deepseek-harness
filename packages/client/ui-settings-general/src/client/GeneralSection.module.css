@@ -11,8 +11,8 @@
 /* The page title keeps a 24px gap before the first visible group. */
 .title {
   margin: 0 0 -4px;
-  font-size: 18px;
-  line-height: 28px;
+  font-size: clamp(16px, calc(var(--dsh-content-font-size, 14px) + 4px), 24px);
+  line-height: max(28px, calc(1em + 10px));
   font-weight: 500;
 }
 
@@ -33,8 +33,8 @@
 
 .groupTitle {
   margin: 0;
-  font-size: 13px;
-  line-height: 22px;
+  font-size: clamp(11px, calc(var(--dsh-content-font-size, 14px) - 1px), 19px);
+  line-height: max(22px, calc(1em + 9px));
   font-weight: 500;
   color: var(--dsw-alias-label-primary);
 }

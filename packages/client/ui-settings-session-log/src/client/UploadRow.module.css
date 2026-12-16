@@ -8,13 +8,13 @@
 }
 
 .title {
-  font-size: 14px;
-  line-height: 20px;
+  font-size: clamp(12px, var(--dsh-content-font-size, 14px), 20px);
+  line-height: max(20px, calc(1em + 6px));
 }
 
 .description {
   margin-top: 4px;
   color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: clamp(11px, calc(var(--dsh-content-font-size, 14px) - 2px), 18px);
+  line-height: max(18px, calc(1em + 6px));
 }

@@ -70,8 +70,8 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 14px;
-  line-height: 20px;
+  font-size: var(--dsh-content-font-size, 14px);
+  line-height: max(20px, calc(var(--dsh-content-font-size, 14px) + 6px));
 }
 
 .searchResultMeta {
@@ -87,8 +87,8 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
-  line-height: 17px;
+  font-size: clamp(11px, calc(var(--dsh-content-font-size, 14px) - 2px), 18px);
+  line-height: max(17px, calc(var(--dsh-content-font-size, 14px) + 3px));
 }
 
 .searchResultWorkspace {
@@ -183,14 +183,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 14px;
-  line-height: 20px;
+  font-size: var(--dsh-content-font-size, 14px);
+  line-height: max(20px, calc(var(--dsh-content-font-size, 14px) + 6px));
 }
 
 .renameInput {
   min-width: 0;
-  font-size: 14px;
-  line-height: 20px;
+  font-size: var(--dsh-content-font-size, 14px);
+  line-height: max(20px, calc(var(--dsh-content-font-size, 14px) + 6px));
   padding: 0 2px;
   border: 0.5px solid var(--dsw-alias-border-l4);
   border-radius: var(--dsw-radius-sm);
@@ -211,15 +211,15 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
-  line-height: 20px;
+  font-size: clamp(11px, calc(var(--dsh-content-font-size, 14px) - 2px), 18px);
+  line-height: max(20px, calc(var(--dsh-content-font-size, 14px) + 6px));
   color: var(--dsw-alias-label-tertiary);
 }
 
 .time {
   flex: none;
-  font-size: 10px;
-  line-height: 16px;
+  font-size: clamp(10px, calc(var(--dsh-content-font-size, 14px) - 4px), 15px);
+  line-height: max(16px, calc(var(--dsh-content-font-size, 14px) + 2px));
   color: var(--dsw-alias-label-tertiary);
   margin-inline-end: -1px;
 }

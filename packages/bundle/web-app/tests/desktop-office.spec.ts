@@ -136,6 +136,22 @@ it('mounts packaged Desktop skills with the primary runtime Python beside the Of
   expect(office).toContain('`document_convert`')
 })
 
+it('selects the primary runtime Python and the Browser tab row in the desktop-custom profile', async () => {
+  const { ctx, root, entries } = await boot('desktop-custom', root => join(root, 'primary-runtime'))
+  expect(ctx.loader.resolve('workspace-dependencies').disabled).toBe(false)
+  expect(ctx.loader.resolve('skill-office').fiber?.effectiveConfig).toStrictEqual({ pythonEnvironment: 'workspace-dependencies' })
+  expect(ctx.loader.resolve('workspace-dependencies').fiber?.effectiveConfig).toEqual({
+    source: join(root, 'primary-runtime'), root: join(root, 'home', 'dsh-runtimes', 'dsh-primary-runtime'),
+  })
+  expect(ctx.tools.getAll().map(tool => tool.name).sort()).toEqual([...OFFICE_TOOLS, 'load_workspace_dependencies'])
+  const browser = loadOverlayPatches('desktop-office', fileURLToPath(new URL('../cordis.patch.yml', import.meta.url)))
+    .flatMap(patch => patch.insert ?? []).find(row => row.id === 'ui-sidebar-browser')
+  ctx.loader.builtins.browser = { apply() {} }
+  await ctx.loader.root.update([...entries, { ...browser!, name: 'cordis:browser' }])
+  await ctx.loader.await()
+  expect(ctx.loader.resolve('ui-sidebar-browser').disabled).toBe(false)
+})
+
 it('keeps the Office tools and returns the unavailable Kit error to the model when Kit is absent', async () => {
   const { ctx, workspace } = await boot('web', () => undefined)
   await writeFile(join(workspace, 'report.docx'), 'docx bytes')

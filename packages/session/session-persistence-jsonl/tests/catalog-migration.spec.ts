@@ -131,7 +131,7 @@ describe.each(['none', 'zstd'] as const)('historical catalog publication (%s)', 
     await rm(path)
     const removed = (await f.ctx.sessionPersistence.stat(f.parent))!.revision
     expect(removed).not.toBe(first)
-    await f.write('child', [], true, 5)
+    await f.write('child', [], true, 6)
     expect((await f.ctx.sessionPersistence.stat(f.parent))!.revision).not.toBe(removed)
     expect((await f.ctx.sessionPersistence.list()).find(row => row.header.id === f.parent)?.revision).not.toBe(removed)
   })
@@ -256,11 +256,19 @@ describe.each(['none', 'zstd'] as const)('historical catalog publication (%s)', 
       .toEqual(compression === 'none' ? ['session.v3.jsonl', 'session.v4.jsonl'] : ['session.v3.jsonl.zstd', 'session.v4.jsonl.zstd'])
   })
 
+  if (compression === 'zstd') {
+    it('discovers a Custom V5 child while restoring a V3 parent', async () => {
+      const f = await fixture()
+      await f.write('child', [f.descriptor], true, 5)
+      expect(await f.read()).toMatchObject([{ type: 'subagent/catalog', data: { childId: 'child', label: 'old child' } }])
+    })
+  }
+
   it.each([false, true])('omits an unsupported child generation (prepared=%s)', async (prepared) => {
     const f = await fixture()
     await f.write('child', [f.descriptor], true)
     if (prepared) expect(await f.read()).toHaveLength(1)
-    await f.write('child', [], true, 5)
+    await f.write('child', [], true, 6)
     expect(await f.read()).toEqual([])
     const writer = await f.ctx.sessionPersistence.open(f.parent, 'write')
     await writer.close()
@@ -269,7 +277,7 @@ describe.each(['none', 'zstd'] as const)('historical catalog publication (%s)', 
 
   it('opens the parent independently of an unrelated future generation', async () => {
     const f = await fixture()
-    await f.write('future-root', [], false, 5)
+    await f.write('future-root', [], false, 6)
     expect((await f.ctx.sessionPersistence.list()).map(row => row.header.id)).toEqual([f.parent])
     expect(await f.read()).toEqual([])
   })

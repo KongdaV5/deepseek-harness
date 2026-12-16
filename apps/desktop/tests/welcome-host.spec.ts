@@ -1,6 +1,6 @@
 /** Native onboarding reuses authenticated Web RPC and never reads credential values. */
 import { describe, expect, it, vi } from 'vitest'
-import { connectDesktopWelcome } from '../src/welcome-backend.ts'
+import { DESKTOP_WELCOME_ENDPOINT_UNAVAILABLE, connectDesktopWelcome } from '../src/welcome-backend.ts'
 
 function transport(preference?: string) {
   const keys = new Map<string, string>()
@@ -111,6 +111,26 @@ describe('desktop welcome Web operations', () => {
     expect(await backend.save('sk-example')).toEqual({ ok: false })
     host.send.mockResolvedValueOnce(Response.json({ type: 'server-response', rpcId: 'other', result: { ok: true } }))
     await expect(backend.read()).rejects.toThrow('Web RPC failed')
+  })
+
+  it('reads a profile without the account endpoint as signed out and keeps settings metadata', async () => {
+    const host = transport('zh')
+    host.namespaces.push({ ns: 'ui-theme', value: { preference: 'dark' } })
+    const send = host.send.getMockImplementation()!
+    host.send.mockImplementation(async (input, init) => input.endsWith('/api/account/getState')
+      ? new Response('not found', { status: 404 }) : send(input, init))
+    host.keys.set('EXAMPLE_API_KEY', 'sk-other')
+    const backend = connectDesktopWelcome(url, cookie, host.send)
+    expect(await backend.read()).toEqual({ loggedIn: false, hasApiKey: true, writable: true, localePreference: 'zh', themePreference: 'dark' })
+    await expect(backend.account.state()).rejects.toMatchObject({ code: DESKTOP_WELCOME_ENDPOINT_UNAVAILABLE })
+  })
+
+  it.each([500, 403])('still fails startup metadata when the account request fails with %i', async (status) => {
+    const host = transport()
+    const send = host.send.getMockImplementation()!
+    host.send.mockImplementation(async (input, init) => input.endsWith('/api/account/getState')
+      ? new Response(null, { status }) : send(input, init))
+    await expect(connectDesktopWelcome(url, cookie, host.send).read()).rejects.toThrow('desktop welcome: Web request failed')
   })
 
   it('submits native analytics through authenticated RPC with a bounded request', async () => {

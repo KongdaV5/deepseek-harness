@@ -303,9 +303,12 @@ function runPnpm(
   if (pnpmEntry === undefined || pnpmEntry === '') {
     throw new Error('desktop package: invoke this script through a pnpm package command')
   }
-  if (run !== undefined) return run.run(args.join(' '), process.execPath, [pnpmEntry, ...args], { cwd, env })
+  const [command, commandArgs] = /\.[cm]?js$/.test(pnpmEntry)
+    ? [process.execPath, [pnpmEntry, ...args]]
+    : [pnpmEntry, [...args]]
+  if (run !== undefined) return run.run(args.join(' '), command, commandArgs, { cwd, env })
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(process.execPath, [pnpmEntry, ...args], {
+    const child = spawn(command, commandArgs, {
       cwd,
       env,
       stdio: 'inherit',
@@ -513,6 +516,11 @@ export async function packageTarget(
       await executePreparation(['--dir', provider, 'run', 'build:native', '--arch', target.arch],
         nativeBuildEnvironment(target.arch, buildEnv), REPOSITORY_ROOT)
     })
+  }
+  // Signed releases stage the notarized helper from CI; local packages build an ad-hoc release generation for app.asar.unpacked.
+  if (target.platform === 'darwin' && invocation.unsigned) {
+    await packagingStep(run?.directory, 'macos:cua-helper', () => executePreparation(['--dir', 'packages/computer-use/cua-macos', 'run',
+      'build:native', '--arch', target.arch === 'x64' ? 'x86_64' : 'arm64'], buildEnv, REPOSITORY_ROOT))
   }
   const pack = async (): Promise<void> => {
     await executePreparation([

@@ -1,6 +1,44 @@
 /** Fixed V3 event vocabulary and namespaced historical opaque events. */
 
+import { isSessionFormatJsonObject, SessionFormatError } from '@deepseek-ai/dsh-session-format'
 import type { SessionFormatEvent } from '@deepseek-ai/dsh-session-format'
+
+const customFields = new Map([
+  ['codex/subscription-state', 'state'],
+  ['task/checkpoint', 'checkpoint'],
+  ['task/result-manifest', 'manifest'],
+])
+
+/**
+ * Reject malformed metadata before recoverable tail handling.
+ * @param row - historical event or physical V4 row.
+ * @returns the plugin record identity for recognized metadata.
+ */
+export function validateCustomRecord(row: Readonly<Record<string, unknown>>): string | undefined {
+  const type = row['type']
+  if (typeof type !== 'string') return undefined
+  const qualified = type.startsWith('plugin:')
+  if (qualified && row['ignorable'] === true) return undefined
+  const name = qualified ? type.slice(7) : type
+  const field = customFields.get(name)
+  if (field === undefined) return undefined
+  const data = row['data']
+  if (row['surfaceOp'] !== undefined || row['sourceEventSeqs'] !== undefined
+    || !isSessionFormatJsonObject(data) || !isSessionFormatJsonObject(data[field])) {
+    throw new SessionFormatError(`invalid Custom metadata for ${type}`)
+  }
+  return `plugin:${name}`
+}
+
+/**
+ * Retain historical non-message metadata as V4 plugin records.
+ * @param event - decoded event with current coordinates.
+ * @returns a namespaced record or the unchanged event.
+ */
+export function customRecord(event: SessionFormatEvent): SessionFormatEvent {
+  const type = validateCustomRecord(event)
+  return type === undefined ? event : { ...event, type, ignorable: true }
+}
 
 // This historical list must not inherit additions or removals from the current Session event list.
 /* jscpd:ignore-start */
@@ -13,6 +51,7 @@ export const RELEASED_V3_EVENT_TYPES: ReadonlySet<string> = new Set([
   'approval/policy',
   'assistant/attempt',
   'assistant/message',
+  ...customFields.keys(),
   'command/done',
   'command/run',
   'compaction/end',

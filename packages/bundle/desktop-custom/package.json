@@ -1,0 +1,61 @@
+{
+  "name": "@deepseek-ai/dsh-desktop-custom",
+  "description": "Custom Desktop composition over the base and Web application bundles: Local model runtime, Codex subscription, task continuity and run diagnostics",
+  "version": "0.3.0-rc.2",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/deepseek-ai/deepseek-harness.git",
+    "directory": "packages/bundle/desktop-custom"
+  },
+  "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./src/*": "./src/*",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib/index.js",
+    "cordis.patch.yml",
+    "lib/types/**/*.d.ts",
+    "lib/types/**/*.d.ts.map",
+    "lib/**/*.js.map",
+    "src"
+  ],
+  "license": "MIT",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh-agent-codex": "workspace:*",
+    "@deepseek-ai/dsh-agent-lifecycle-facts": "workspace:*",
+    "@deepseek-ai/dsh-agent-run-state": "workspace:*",
+    "@deepseek-ai/dsh-client-ui-custom-runtime": "workspace:*",
+    "@deepseek-ai/dsh-compaction-task-aware-policy": "workspace:*",
+    "@deepseek-ai/dsh-custom-foundation": "workspace:*",
+    "@deepseek-ai/dsh-reasoning-policy": "workspace:*",
+    "@deepseek-ai/dsh-run-details": "workspace:*",
+    "@deepseek-ai/dsh-task-checkpoint": "workspace:*"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "workspace:~"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "workspace:~",
+    "@deepseek-ai/cordis-plugin-include": "workspace:~",
+    "@deepseek-ai/cordis-plugin-loader": "workspace:~",
+    "@deepseek-ai/dsh-app-boot": "workspace:*",
+    "@deepseek-ai/dsh-base": "workspace:*",
+    "@deepseek-ai/dsh-web-app": "workspace:*"
+  }
+}

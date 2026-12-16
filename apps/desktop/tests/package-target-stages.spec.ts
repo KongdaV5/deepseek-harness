@@ -339,6 +339,25 @@ it.each([
   expect(writeFileSync).not.toHaveBeenCalled()
 })
 
+it.each([['mac-arm64', 'arm64'], ['mac-x64', 'x86_64']] as const)('builds the Computer Use helper before packing unsigned %s only', async (target, arch) => {
+  const helper = `--dir packages/computer-use/cua-macos run build:native --arch ${arch}`
+  for (const mode of [['--unsigned'], [], ['--prepare-only']]) {
+    const { run, stages } = supervisor()
+    await packageTarget(parseDesktopPackageInvocation([target, ...mode], 'darwin', 'arm64'), environment, run)
+    const unsigned = mode.includes('--unsigned')
+    expect(stages.includes(helper)).toBe(unsigned)
+    if (unsigned) expect(stages.indexOf(helper)).toBeLessThan(stages.findIndex(stage => stage.startsWith('exec tsx apps/desktop/scripts/pack-local-packages.ts')))
+  }
+})
+
+it('stops unsigned macOS packaging when the Computer Use helper build fails', async () => {
+  const failure = '--dir packages/computer-use/cua-macos run build:native --arch arm64'
+  const { run, stages } = supervisor(failure)
+  await expect(packageTarget(parseDesktopPackageInvocation(['mac-arm64', '--unsigned'], 'darwin', 'arm64'), environment, run))
+    .rejects.toThrow('stage refused')
+  expect(stages.at(-1)).toBe(failure)
+})
+
 it('fails unsigned macOS packaging when the assembled runtime cannot run', async () => {
   const { run, stages } = supervisor('exec tsx scripts/smoke-packaged-runtime.ts --unsigned')
   await expect(packageTarget(parseDesktopPackageInvocation(['mac-arm64', '--unsigned'], 'darwin', 'arm64'), environment, run))

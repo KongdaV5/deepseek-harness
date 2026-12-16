@@ -354,7 +354,7 @@
     # profiles, selects `user` to direct the model to the user's Python.
     - id: workspace-dependencies
       name: '@deepseek-ai/dsh-tool-workspace-dependencies'
-      disabled: !!js "ctx.get('profileContext')?.name !== 'desktop' || !process.env.DSH_PRIMARY_RUNTIME"
+      disabled: !!js "!['desktop', 'desktop-custom'].includes(ctx.get('profileContext')?.name ?? '') || !process.env.DSH_PRIMARY_RUNTIME"
       config:
         source: !!js process.env.DSH_PRIMARY_RUNTIME
         root: !!js dshHomePath('dsh-runtimes', 'dsh-primary-runtime')
@@ -362,7 +362,7 @@
     - id: skill-office
       name: '@deepseek-ai/dsh-skill-office'
       config:
-        pythonEnvironment: !!js "ctx.get('profileContext')?.name === 'desktop' && process.env.DSH_PRIMARY_RUNTIME ? 'workspace-dependencies' : 'user'"
+        pythonEnvironment: !!js "['desktop', 'desktop-custom'].includes(ctx.get('profileContext')?.name ?? '') && process.env.DSH_PRIMARY_RUNTIME ? 'workspace-dependencies' : 'user'"
 
     # The right Sidebar's document tab: bounded file reads with selectable
     # Markdown, code, HTML, PDF, Office, and plain-text renderers.
@@ -372,7 +372,7 @@
     # Web profiles opt in; Desktop retains sandboxed HTTP(S) Browser tabs.
     - id: ui-sidebar-browser
       name: '@deepseek-ai/dsh-client-ui-sidebar-browser'
-      disabled: !!js "ctx.get('profileContext')?.name !== 'desktop'"
+      disabled: !!js "!['desktop', 'desktop-custom'].includes(ctx.get('profileContext')?.name ?? '')"
 
     - id: ui-sidebar-terminal
       name: '@deepseek-ai/dsh-client-ui-sidebar-terminal'

@@ -11,9 +11,9 @@
 }
 
 .title {
-  font-size: 14px;
+  font-size: clamp(12px, var(--dsh-content-font-size, 14px), 20px);
   font-weight: 400;
-  line-height: 22px;
+  line-height: max(22px, calc(1em + 8px));
   color: var(--dsw-alias-label-primary);
 }
 
@@ -42,8 +42,8 @@
   border-radius: var(--dsw-radius-xl);
   background: var(--dsw-alias-bg-module-platform);
   font: inherit;
-  font-size: 14px;
-  line-height: 22px;
+  font-size: clamp(12px, var(--dsh-content-font-size, 14px), 20px);
+  line-height: max(22px, calc(1em + 8px));
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
 }

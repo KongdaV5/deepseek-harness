@@ -120,6 +120,8 @@ If the Goal driver rejects a returned round at the queue head, that wake ends wi
 
 Before closing a failed step, the driver records an error result for each unanswered assistant tool call. A recorded `tool/call` without a committed result receives `TOOL_OUTCOME_UNKNOWN`; a request without a call record receives `TOOL_NOT_STARTED`. Committed results remain intact, started dispatches settle before recovery, and the turn retains the original failure. These results let later requests use paired tool history without automatically retrying uncertain operations.
 
+External providers resolve before Local prompt and tool assembly. The driver freezes the Agent's current `agent.model` selection once per turn, resolves the executor through `agent/resolve-external-turn`, verifies the Session workspace through the executor, and routes text, usage, cancellation, and settlement through the existing turn and step lifecycle. The streamed text must equal the executor's final text, and an empty final answer fails the step. A declared external provider without an executor fails visibly; it cannot select a Local substitute. Native Local tool recovery stays with the existing recovery owner.
+
 </details>
 
 -----

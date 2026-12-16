@@ -1,0 +1,27 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "lib/types",
+    "tsBuildInfoFile": "lib/state.tsbuildinfo"
+  },
+  "include": [
+    "src/state.ts",
+    "src/types.ts",
+    "src/projection.ts"
+  ],
+  "references": [
+    {
+      "path": "../../../vendor/cordis"
+    },
+    {
+      "path": "../session"
+    },
+    {
+      "path": "../session-store"
+    },
+    {
+      "path": "../../session/session-projection"
+    }
+  ]
+}

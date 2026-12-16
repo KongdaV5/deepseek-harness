@@ -64,12 +64,18 @@ describe('SidebarRoot.module.css', () => {
     const row = declarations('.panelRow')
     expect(row?.get('min-height')).toBe('32px')
     expect(row?.get('padding')).toBe('5px calc(var(--dsh-sidebar-row-padding) - var(--dsh-sidebar-paint-inset))')
-    expect(row?.get('line-height')).toBe('22px')
+    expect(row?.get('line-height')).toBe('max(22px, calc(var(--dsh-content-font-size, 14px) + 8px))')
     expect(row?.get('box-sizing')).toBe('border-box')
     expect(row?.get('border')).toBe('none')
     expect(declarations('.collapsed .panelRow')?.get('width')).toBe('36px')
     expect(declarations('.collapsed .panelRow')?.get('height')).toBe('36px')
     expect(declarations('.collapsed .panelRow')?.get('padding')).toBe('0')
+  })
+
+  it('follows the content font-size setting for navigation text and scales secondary text within bounds', () => {
+    expect(declarations('.root')?.get('font-size')).toBe('var(--dsh-content-font-size, 14px)')
+    expect(declarations('.newSession')?.get('font-size')).toBe('var(--dsh-content-font-size, 14px)')
+    expect(declarations('.panelTrailing')?.get('font-size')).toBe('clamp(11px, calc(var(--dsh-content-font-size, 14px) - 2px), 18px)')
   })
 
   it('owns a shared scrollport whose gaps scroll away', () => {

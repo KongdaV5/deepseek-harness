@@ -1,0 +1,43 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/bundle/desktop-custom/README.md
+/:
+  en: 090b9610edd39293
+  zh: c84e7d54d80afdbc
+/deepseek-ai-dsh-desktop-custom:
+  en: 2f4013981a4360d3
+  zh: 57f86bcbca6b7e6c
+/deepseek-ai-dsh-desktop-custom/summary:
+  en: 5305dea2537e01ae
+  zh: 120c947eee4e91f4
+/deepseek-ai-dsh-desktop-custom/table-of-contents:
+  en: 76368b6b1da79c80
+  zh: ac1bb7362e9b6e01
+/deepseek-ai-dsh-desktop-custom/use-this-package:
+  en: 7a896e561fdebda0
+  zh: 2dcecd27a9fabd7e
+/deepseek-ai-dsh-desktop-custom/understand-the-implementation:
+  en: 468d0bcf06f84bb9
+  zh: dcf97f0d5d385d71
+/deepseek-ai-dsh-desktop-custom/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/deepseek-ai-dsh-desktop-custom/model-experience/persistence-foundation:
+  en: 91e856b0bcf2e7b5
+  zh: a48e96d075c3bf9b
+/deepseek-ai-dsh-desktop-custom/model-experience/persistence-foundation/what-the-model-sees:
+  en: b38c57582740c161
+  zh: 0a4a717ef7314cac
+/deepseek-ai-dsh-desktop-custom/model-experience/persistence-foundation/token-effect:
+  en: b68bb66de35af094
+  zh: 01b049e77a772eb6
+/deepseek-ai-dsh-desktop-custom/model-experience/persistence-foundation/kv-cache-effect:
+  en: 035e64c826e2bc4d
+  zh: 8dd89de9da870f78
+/deepseek-ai-dsh-desktop-custom/known-limitations-and-deferred-work:
+  en: 4e2f5519adceb86a
+  zh: 88dad0c3d098be2d
+/deepseek-ai-dsh-desktop-custom/known-limitations-and-deferred-work/dev-note:
+  en: ad4eaced7fd52823
+  zh: 5050a3140b3ab374

@@ -89,3 +89,11 @@ describe('composer statistics row styles', () => {
     expect(trigger).toMatch(/padding:\s*1px 8px;/)
   })
 })
+
+describe('composer toolbar text', () => {
+  it('scales the native mode selects with the content font size', () => {
+    const select = rule(inputBarCss, '.select')
+    expect(select).toContain('font-size: clamp(11px, calc(var(--dsh-content-font-size, 14px) - 1px), 19px);')
+    expect(select).toContain('line-height: max(20px, calc(1em + 7px));')
+  })
+})

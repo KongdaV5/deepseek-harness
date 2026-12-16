@@ -22,7 +22,7 @@ async function identity(path: string) {
 }
 
 describe.each(['none', 'zstd'] as const)('V3 interrupted-turn publication (%s)', (compression) => {
-  async function fixture(openStep = false) {
+  async function fixture(openStep = false, checkpoint = false) {
     const root = await mkdtemp(join(tmpdir(), 'dsh-v3-restart-'))
     roots.push(root)
     const id = brandString<SessionId>('restart')
@@ -37,6 +37,9 @@ describe.each(['none', 'zstd'] as const)('V3 interrupted-turn publication (%s)',
       { type: 'user/message', data: message, surfaceOp: 'append' },
       { type: 'session/title', data: { title: 'continue', source: { kind: 'fallback' }, messageSeqs: [5] } },
       { type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } },
+      ...checkpoint ? [{
+        type: 'task/checkpoint', data: { checkpoint: { completedSteps: [{ evidence: { kind: 'tool-result', eventSeq: 5 } }] } },
+      }] : [],
     ].map((event, seq) => ({ ...event, seq, time: seq + 10 }))
     const header = { type: 'session', version: 3, id, createdAt: 1, isSeeded: false, delegationDepth: 0 }
     const first = JSON.stringify(header) + '\n'
@@ -83,6 +86,20 @@ describe.each(['none', 'zstd'] as const)('V3 interrupted-turn publication (%s)',
     const reopened = await independent.sessionPersistence.open(f.id, 'read')
     try { expect((await reopened.read()).events).toEqual(prepared) } finally { await reopened.close() }
     expect(await identity(f.path)).toEqual(original)
+  })
+
+  it('remaps Custom checkpoint coordinates across the inserted interruption', async () => {
+    const f = await fixture(false, true)
+    const ctx = await f.mount()
+    const writer = await ctx.sessionPersistence.open(f.id, 'write')
+    try {
+      expect((await writer.read()).events.at(-1)).toMatchObject({
+        type: 'plugin:task/checkpoint', ignorable: true, seq: 9,
+        data: { checkpoint: { completedSteps: [{ evidence: { eventSeq: 6 } }] } },
+      })
+    } finally {
+      await writer.close()
+    }
   })
 
   it('refuses an unsettled restart without publishing or changing V3', async () => {

@@ -289,6 +289,9 @@ export function installCua(ctx: Context, config: CuaConfig, backend: CuaBackend)
 
 function installCuaRuntime(ctx: Context, config: CuaConfig, backend: CuaBackend, native: NativeClientConfig,
   access: ReturnType<typeof installCuaAccess>, systemInput: boolean): () => void | Promise<void> {
+  // The group awaits provider startup before its own fiber becomes active.
+  const safety = ctx.get('cuaDesktopSafety', false)
+  if (!safety && ctx.get('cuaInputPreference')?.enabled.get()) throw new ToolContextUnavailableError('The enabled CUA profile requires its runtime group')
   const heldInputs = backend.heldInputState ? new CuaHeldInputs(ctx) : undefined
   const systemInputControl = systemInput ? new SystemInputControl(ctx, config.requireSystemInputApproval) : undefined
   const requestSchema = systemInput ? SystemInputRequest : Request
@@ -357,6 +360,8 @@ function installCuaRuntime(ctx: Context, config: CuaConfig, backend: CuaBackend,
       const client = execution.nativeClient
       const sessionId = execution.agent.id
       const application = 'appHandle' in params ? access.selectedApplication(client, params.appHandle as CuaAppHandle) : undefined
+      const mutating = await safety?.approve({ ...execution, signal }, method, application?.name)
+      signal.throwIfAborted()
       const windowId = 'windowId' in params ? params.windowId : undefined
       const finished = Promise.withResolvers<Awaited<CuaOperationSubmitEvent['finished']>>()
       let reported: Awaited<CuaOperationSubmitEvent['finished']> = {}
@@ -375,7 +380,11 @@ function installCuaRuntime(ctx: Context, config: CuaConfig, backend: CuaBackend,
       }
       const observed = ctx.events.dispatch('parallel', ['cua/operation-prepare']).length ? observePrepare : undefined
       try {
-        const result = await client.request(method, nativeParams, signal, execution.callId, observed)
+        signal.throwIfAborted()
+        const result = await client.request(method, nativeParams, signal, execution.callId, observed).catch((error: unknown) => {
+          if (mutating) safety?.failClosed()
+          throw error
+        })
         if (method !== 'activate' && method !== 'show') return result
         const reply = ReportedWindow.safeParse(result)
         if (!reply.success) return result
@@ -505,9 +514,10 @@ function installCuaRuntime(ctx: Context, config: CuaConfig, backend: CuaBackend,
         execution.signal.throwIfAborted()
         lifetime.signal.throwIfAborted()
         const owner = ownerFor(agent)
+        const lease = safety?.acquire(agent, execution, heldInputs)
         const inputOwner = await heldInputs?.ready(agent)
         const signal = AbortSignal.any([
-          execution.signal, lifetime.signal, owner.signal, ...inputOwner ? [inputOwner.controller.signal] : [],
+          execution.signal, lifetime.signal, owner.signal, ...lease ? [lease] : [], ...inputOwner ? [inputOwner.controller.signal] : [],
         ])
         signal.throwIfAborted()
         const operation = (async () => {
@@ -551,7 +561,7 @@ function installCuaRuntime(ctx: Context, config: CuaConfig, backend: CuaBackend,
         })()
         pending.set(operation, agent)
         try {
-          return await operation
+          return await (safety ? safety.track(agent, operation) : operation)
         } catch (error) {
           if (execution.signal.aborted && error instanceof NativeError && error.code === 'NATIVE_CANCELLED') throw callerCancelled(error)
           throw error
@@ -570,6 +580,7 @@ declare module '@deepseek-ai/cordis' {
     cuaEnabled: true
     /** Applied ui-cua preference for the active native provider. */
     cuaInputPreference: {
+      enabled: Volatile<boolean>
       blocked: Volatile<boolean>
       entry: Context['fiber']['entry']
       onChange: (listener: () => void) => () => void
@@ -644,7 +655,7 @@ export function apply(ctx: Context, config: Config): void {
     }
   }
   ctx.provide('cuaInputPreference', {
-    blocked: config.blockSystemInput, entry: ctx.fiber.entry, onChange: onChange('blockSystemInput'),
+    enabled: config.enabled, blocked: config.blockSystemInput, entry: ctx.fiber.entry, onChange: onChange('blockSystemInput'),
   })
   ctx.provide('cuaPreviewPreference', registerable('blockPreview', 'cua-preview'))
   ctx.provide('cuaAnimationPreference', registerable('blockAnimations', 'cua-animation'))

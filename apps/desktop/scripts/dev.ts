@@ -55,7 +55,8 @@ async function runPackageScript(script: string, cwd: string): Promise<void> {
   if (packageManager === undefined || packageManager === '') {
     throw new Error('desktop development: invoke this launcher through pnpm run dev:desktop or start:desktop')
   }
-  await run(process.execPath, [packageManager, 'run', script], cwd)
+  if (/\.[cm]?js$/.test(packageManager)) await run(process.execPath, [packageManager, 'run', script], cwd)
+  else await run(packageManager, ['run', script], cwd)
 }
 
 async function launchElectron(): Promise<void> {

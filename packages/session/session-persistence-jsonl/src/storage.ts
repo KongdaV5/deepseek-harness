@@ -44,11 +44,12 @@ export interface JsonlHandleStorage {
     events: readonly SessionEvent[],
     isMaterialized: boolean,
     inheritedEventCount: SessionLogOffset,
+    physicalVersion?: 4 | 5,
   ): Promise<void>
   /** Materialize the header-only artifact for an explicitly flushed empty session. */
   persistHeader(header: SessionHeader, inheritedEventCount: SessionLogOffset): Promise<void>
   /** Truncate a torn physical tail before the first new append lands. */
-  truncateTornTail(header: SessionHeader, truncateTo: number): Promise<void>
+  truncateTornTail(header: SessionHeader, truncateTo: number, physicalVersion?: 4 | 5): Promise<void>
   /** Resolve the current-generation artifact path, or `undefined` when absent. */
   resolveCurrentLog(id: SessionId, signal?: AbortSignal): Promise<string | undefined>
   /** Read and validate the stored log at `path`, including its established event aliasing state. */
@@ -65,6 +66,8 @@ export interface JsonlHandleStorage {
 export interface StorageHandleState {
   /** The stored next-seq (the logical end this handle knows). */
   cursor: number
+  /** Validated generation held by the writer lease. */
+  physicalVersion?: 4 | 5 | undefined
   /** Whether the session has a durable artifact yet. */
   materialized: boolean
   /** Torn-tail truncation point, consumed by the first new append. */
@@ -330,16 +333,18 @@ export class JsonlSessionHandle implements SessionHandle {
     // truncate the torn bytes, then durably rewrite the complete events
     // recovered from them (already counted in the primed cursor).
     if (this.state.tornTruncateTo !== undefined) {
-      await this.storage.truncateTornTail(this.header, this.state.tornTruncateTo)
+      await this.storage.truncateTornTail(this.header, this.state.tornTruncateTo, this.state.physicalVersion)
       this.state.tornTruncateTo = undefined
     }
     if (this.state.recoveredTail !== undefined) {
       if (this.state.recoveredTail.length > 0) {
-        await this.storage.persistBatch(this.header, this.state.recoveredTail, this.state.materialized, this.state.inheritedEventCount)
+        await this.storage.persistBatch(
+          this.header, this.state.recoveredTail, this.state.materialized, this.state.inheritedEventCount, this.state.physicalVersion,
+        )
       }
       this.state.recoveredTail = undefined
     }
-    await this.storage.persistBatch(this.header, batch, this.state.materialized, this.state.inheritedEventCount)
+    await this.storage.persistBatch(this.header, batch, this.state.materialized, this.state.inheritedEventCount, this.state.physicalVersion)
     this.state.materialized = true
     this.state.cursor += batch.length
     this.state.primed = undefined

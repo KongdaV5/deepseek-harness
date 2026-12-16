@@ -52,7 +52,7 @@ export function desktopTargetBuildPaths(target, environment = process.env) {
   return {
     root,
     artifacts: join(root, 'artifacts'),
-    unsignedArtifacts: join(root, 'unsigned-artifacts'),
+    unsignedArtifacts: join(root, environment.DSH_DESKTOP_CUSTOM === '1' ? 'custom-artifacts' : 'unsigned-artifacts'),
     unnotarizedArtifacts: join(root, 'unnotarized-artifacts'),
     runtime: join(root, 'runtime'),
     packageSet: join(root, 'package-set'),

@@ -86,7 +86,7 @@ export function restoreReleasedV4Artifact(artifact: SessionFormatArtifact, known
  * @param currentVersion - generation whose watermark coordinates are active.
  * @returns the active delivery's nonempty Session id, or undefined for other events and generations.
  */
-export function validateDeliveryAccepted(event: SessionFormatEvent, currentVersion: 3 | 4): string | undefined {
+export function validateDeliveryAccepted(event: SessionFormatEvent, currentVersion: 3 | 4 | 5): string | undefined {
   if (event.type !== 'session-log-deepseek/delivery-accepted') return undefined
   const data = event.data
   if (!isSessionFormatJsonObject(data)) throw new SessionFormatError('delivery-accepted data must be an object')
@@ -106,15 +106,20 @@ export function validateDeliveryAccepted(event: SessionFormatEvent, currentVersi
  * unknown ignorable records retain their uninterpreted payloads.
  * @param artifact - decoded artifact with its final inherited cut.
  * @param knownEventTypes - installed event types whose payloads this reader interprets.
+ * @param customV5 - also validate delivery markers written by the historical Custom writer.
  */
-export function assertReleasedV4Relationships(artifact: SessionFormatArtifact, knownEventTypes: ReadonlySet<string>): void {
+export function assertReleasedV4Relationships(
+  artifact: SessionFormatArtifact,
+  knownEventTypes: ReadonlySet<string>,
+  customV5 = false,
+): void {
   const ids = new Set<string>()
   const names = new Set<string>()
   for (const event of artifact.events) {
     if (!knownEventTypes.has(event.type)) continue
     assertV4DeveloperData(event)
     assertV4MessageSources(event)
-    const deliveryId = validateDeliveryAccepted(event, 4)
+    const deliveryId = validateDeliveryAccepted(event, 4) ?? (customV5 ? validateDeliveryAccepted(event, 5) : undefined)
     if (deliveryId !== undefined
       && event.seq >= artifact.inheritedEventCount
       && deliveryId !== artifact.header.id) {

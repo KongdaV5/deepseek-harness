@@ -15,7 +15,7 @@ import {
 } from '@deepseek-ai/dsh-session-format-catalog'
 import { readdirSync, type Dirent } from 'node:fs'
 import { open, mkdir, readdir, realpath, link, rm, stat, truncate } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { scheduler } from 'node:timers/promises'
 import { createHash, randomBytes } from 'node:crypto'
@@ -27,7 +27,7 @@ import {
   assertStoredId, materializeCreateHeader, sessionFormatVersionRefusal, validateStoredEvents,
   type SessionAccess, type SessionHandle,
   type SessionHandleReadResult,
-  type SessionLocation, type SessionPersistenceCreateOptions,
+  type SessionPersistenceCreateOptions,
   type SessionPersistenceListOptions, type SessionPersistenceOpenOptions,
   type SessionPersistenceSnapshot, type SessionPersistenceStatOptions,
   type SessionPersistenceRevision as PersistenceRevision,
@@ -38,7 +38,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import { SESSION_FORMAT_VERSION, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionId, SessionHeader, SessionOrigin, SessionLogOffset as SessionLogOffsetType } from '@deepseek-ai/dsh-session'
 import {
-  assertNoRetiredHeaderFields, encodeSegment, eventLines, generationLogFilename, generationLogPath, logPath, logSuffix,
+  assertNoRetiredHeaderFields, encodeSegment, eventLines, generationLogFilename, generationLogPath, logicalHeader, logPath, logSuffix,
   parseGenerationLogFilename, projectDir, scanLog, sessionDir, SessionLogScanner, toHeaderLine,
   type JsonlCompression,
 } from './format.ts'
@@ -148,6 +148,7 @@ interface StoredLogBase extends FrozenStoredEvents {
 /** A decoded current generation that is already durable. */
 interface CurrentStoredLog extends StoredLogBase {
   readonly status: 'current'
+  readonly physicalVersion?: 4 | 5
 }
 
 /** A migrated historical generation retained until an explicit write open publishes it. */
@@ -409,13 +410,8 @@ export class JsonlSessionPersistence extends SessionPersistence {
     this.assertUsableRoot()
   }
 
-  /**
-   * Refusal-diagnostics hook: the absolute target path, without touching the filesystem.
-   * @param meta - the stored header naming the session and its cwd.
-   * @returns the artifact kind and absolute path.
-   */
-  private locate(meta: SessionHeader): SessionLocation {
-    return { kind: 'jsonl', path: logPath(this.root, meta.cwd, meta.id, this.compression) }
+  private isCustomV5(version: number | undefined): boolean {
+    return this.compression === 'zstd' && version === 5
   }
 
   /**
@@ -553,6 +549,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
       return this.tracker.adopt(new JsonlSessionHandle(this, id, stored.meta, 'write', {
         cursor: stored.events.length,
         materialized: true,
+        physicalVersion: stored.physicalVersion,
         tornTruncateTo: stored.tornTruncateTo,
         recoveredTail: stored.recoveredTail,
         inheritedEventCount: stored.inheritedEventCount,
@@ -704,7 +701,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
       signal?.throwIfAborted()
       return this.waitForPreparation(id, preparation, signal)
     }
-    if (selected.sourceVersion > SESSION_FORMAT_VERSION) {
+    if (selected.sourceVersion > SESSION_FORMAT_VERSION && !this.isCustomV5(selected.sourceVersion)) {
       const header = await this.readGenerationHeader(selected, id, signal)
       /* v8 ignore else -- a readable future header is rejected inside readGenerationHeader. */
       if (header === undefined) {
@@ -924,6 +921,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
     revision: PersistenceRevision,
     signal?: AbortSignal,
   ): Promise<CurrentStoredLog> {
+    const customV5 = this.isCustomV5(parseGenerationLogFilename(basename(path), this.compression))
     let parsed: {
       meta: SessionHeader
       inheritedEventCount: SessionLogOffsetType
@@ -933,7 +931,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
     }
     try {
       if (this.compression === 'zstd') {
-        parsed = await this.readZstdPrefix(buffer, signal)
+        parsed = await this.readZstdPrefix(buffer, signal, customV5)
       } else {
         signal?.throwIfAborted()
         const { meta, inheritedEventCount, events, committedBytes } = scanLog(buffer)
@@ -960,14 +958,14 @@ export class JsonlSessionPersistence extends SessionPersistence {
       throw new SessionPersistenceCorruptionError(`session "${expectedId}": stored log is corrupt: ${String(error)} (raw log: ${path})`, { cause: error })
     }
     signal?.throwIfAborted()
-    await this.assertStoredIdentity(path, SESSION_FORMAT_VERSION, parsed.meta, expectedId, signal)
+    await this.assertStoredIdentity(path, customV5 ? 5 : SESSION_FORMAT_VERSION, parsed.meta, expectedId, signal)
     signal?.throwIfAborted()
     assertStoredId(expectedId, parsed.meta)
-    const location = this.locate(parsed.meta)
-    validateStoredEvents(parsed.meta, parsed.events, location)
+    validateStoredEvents(parsed.meta, parsed.events, { kind: 'jsonl', path })
     const { events, ...rest } = parsed
     const stored: CurrentStoredLog = {
       status: 'current',
+      physicalVersion: customV5 ? 5 : 4,
       ...rest,
       ...freezeStoredEvents(events),
       revision,
@@ -997,7 +995,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
     signal?.throwIfAborted()
     const selected = await this.findLog(id, signal)
     if (selected === undefined) return undefined
-    if (selected.sourceVersion === SESSION_FORMAT_VERSION) return selected.sourcePath
+    if (selected.sourceVersion === SESSION_FORMAT_VERSION || this.isCustomV5(selected.sourceVersion)) return selected.sourcePath
     if (selected.sourceVersion < SESSION_FORMAT_VERSION) return undefined
     const reason = sessionFormatVersionRefusal(id, selected.sourceVersion)
     throw new SessionFormatUnsupportedError(
@@ -1010,6 +1008,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
    * Durably append one validated batch; lazily materializes on the first write.
    * @param header - the session's stored header.
    * @param events - the validated contiguous batch, in seq order.
+   * @param physicalVersion - generation selected under the lease, defaulting to the installed writer.
    * @param isMaterialized - whether the session already has a durable artifact.
    * @param inheritedEventCount - the exact fork-inherited prefix length written into a materializing header line.
    */
@@ -1018,11 +1017,13 @@ export class JsonlSessionPersistence extends SessionPersistence {
     events: readonly SessionEvent[],
     isMaterialized: boolean,
     inheritedEventCount: SessionLogOffsetType,
+    physicalVersion?: 4 | 5,
   ): Promise<void> {
     this.coldLogMemo.delete(header.id)
     await this.ensureRootEncoding()
     if (isMaterialized) {
-      await this.appendLines(header, events)
+      const path = generationLogPath(this.root, header.cwd, header.id, physicalVersion ?? SESSION_FORMAT_VERSION, this.compression)
+      await this.appendLines(path, events)
     } else {
       await this.materialize(header, inheritedEventCount, events)
       this.tracker.materialized(header.id)
@@ -1044,11 +1045,13 @@ export class JsonlSessionPersistence extends SessionPersistence {
   /**
    * Truncate a torn physical tail durably before this session's first new append.
    * @param header - the session's stored header.
+   * @param physicalVersion - generation containing the torn tail.
    * @param truncateTo - the byte offset the artifact is truncated to.
    */
-  async truncateTornTail(header: SessionHeader, truncateTo: number): Promise<void> {
+  async truncateTornTail(header: SessionHeader, truncateTo: number, physicalVersion?: 4 | 5): Promise<void> {
     this.coldLogMemo.delete(header.id)
-    await this.repair(header, truncateTo)
+    const path = generationLogPath(this.root, header.cwd, header.id, physicalVersion ?? SESSION_FORMAT_VERSION, this.compression)
+    await this.repair(path, truncateTo)
     this.ctx.logger.warn(`${name}: session "${header.id}" recovered from a torn tail; incomplete tail bytes were discarded`)
   }
 
@@ -1099,6 +1102,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
   private async readZstdPrefix(
     buffer: Buffer,
     signal?: AbortSignal,
+    customV5 = false,
   ): Promise<{
     meta: SessionHeader
     inheritedEventCount: SessionLogOffsetType
@@ -1121,7 +1125,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
       /* v8 ignore next -- a non-empty structural frame list makes the decoder yield its first frame or throw. */
       if (headerFrame.done) throw new Error('empty or header-less Zstandard session log')
       assertZstdHeaderFrame(headerFrame.value)
-      const scanner = new SessionLogScanner(headerFrame.value)
+      const scanner = new SessionLogScanner(headerFrame.value, customV5 ? 'strict' : 'recoverable', customV5)
 
       let remainingFrames = frames.length - 1
       for (const plaintext of decodedFrames) {
@@ -1330,8 +1334,9 @@ export class JsonlSessionPersistence extends SessionPersistence {
       return undefined
     }
     assertNoRetiredHeaderFields(value)
-    const result = sessionFormatCatalog.readHeader(value)
-    if ('storedVersion' in result && result.storedVersion !== selected.sourceVersion) {
+    const customV5 = this.isCustomV5(selected.sourceVersion)
+    const result = sessionFormatCatalog.readHeader(logicalHeader(value, customV5))
+    if ('storedVersion' in result && result.storedVersion !== (customV5 ? 4 : selected.sourceVersion)) {
       throw new Error(
         `session generation filename identifies v${selected.sourceVersion}, `
         + `but its header identifies v${result.storedVersion}`,
@@ -1546,9 +1551,8 @@ export class JsonlSessionPersistence extends SessionPersistence {
    * previous size before rethrowing because the unchanged cursor will retry the
    * batch; leaving partial bytes would create duplicate sequence numbers.
    */
-  private async appendLines(meta: SessionHeader, events: readonly SessionEvent[]): Promise<void> {
+  private async appendLines(path: string, events: readonly SessionEvent[]): Promise<void> {
     const content = await this.encodeEventBatch(events)
-    const path = logPath(this.root, meta.cwd, meta.id, this.compression)
     const handle = await open(path, 'a')
     let closed = false
     const closeAppendHandle = async (): Promise<void> => {
@@ -1587,8 +1591,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
   }
 
   /** Truncate the log file to `offset` bytes and fsync (discard the crash tail). */
-  private async repair(meta: SessionHeader, offset: number): Promise<void> {
-    const path = logPath(this.root, meta.cwd, meta.id, this.compression)
+  private async repair(path: string, offset: number): Promise<void> {
     await truncate(path, offset)
     const handle = await open(path, 'r+')
     try {

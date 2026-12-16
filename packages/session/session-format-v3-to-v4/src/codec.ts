@@ -10,6 +10,7 @@ import { assertV4DeveloperData } from './developer.ts'
 import { assertV4ForkResult } from './fork-result.ts'
 import { assertV4ToolResultMessage } from './tool-role.ts'
 import { assertReleasedV4Header } from './validation.ts'
+import { customRecord, validateCustomRecord } from './extension-identities.ts'
 
 /** The origins V4 admits beyond the frozen V2 header codec's `subagent`. */
 type V4Origin = 'side' | 'rewind'
@@ -53,7 +54,7 @@ export const releasedV4SessionFormatCodec = Object.freeze({
         assertV4RowAdmission(row)
         decoder.decodeRow(row, {
           emitRun: context.emitRun.bind(context),
-          emitEvent: context.emitEvent.bind(context),
+          emitEvent: (event) => { context.emitEvent(customRecord(event)) },
         })
       },
     }
@@ -82,6 +83,7 @@ export const releasedV4SessionFormatCodec = Object.freeze({
  */
 export function assertV4RowAdmission(row: unknown, knownEventTypes?: ReadonlySet<string>): void {
   if (isSessionFormatJsonObject(row)) {
+    validateCustomRecord(row)
     if (row['type'] === 'developer/message' && row['ignorable'] === true
       && knownEventTypes?.has('developer/message') !== true) return
     assertV4DeveloperData(row as unknown as SessionFormatEvent)

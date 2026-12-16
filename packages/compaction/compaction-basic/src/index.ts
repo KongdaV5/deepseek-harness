@@ -6,12 +6,13 @@
 
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { CompactionEngine, ManualCompactionError } from '@deepseek-ai/dsh-compaction'
-import type { CompactionResult, CompactionTrigger } from '@deepseek-ai/dsh-compaction'
+import { CompactionEngine, CompactionPolicyRejectionError, ManualCompactionError } from '@deepseek-ai/dsh-compaction'
+import type { CompactionPolicyTrigger, CompactionResult, CompactionTrigger } from '@deepseek-ai/dsh-compaction'
 import type { EpochHeader, Session, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { CONTEXT_WINDOW_EXCEEDED_CODE, LlmError } from '@deepseek-ai/dsh-llm'
 import type { LlmCallConfig } from '@deepseek-ai/dsh-llm'
+import type { TokenMeasurement } from '@deepseek-ai/dsh-token-meter'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import type { Agent, ModelSelection, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type { CommandId } from '@deepseek-ai/dsh-commands/types'
@@ -87,6 +88,33 @@ function reservedCompletionTokens(header: EpochHeader, defaultMaxTokens: number 
   return header.config.maxTokens ?? defaultMaxTokens ?? 0
 }
 
+/** Dependencies {@link compactSurfaceRegion} receives. */
+type RegionDependencies = Parameters<typeof compactSurfaceRegion>[0]
+
+const MIN_OVERFLOW_SUMMARY_HEADROOM_TOKENS = 4096
+
+/**
+ * Keep the replayed prefix inside the summarizer's context, reserving room for
+ * its completion, fixed compaction instruction, hidden request envelope, and
+ * a minimum safety margin. The returned retention budget lets range selection
+ * compact only the oldest prefix that fits; a balanced boundary may retain
+ * more recent history, which is safe.
+ */
+function overflowRetainTokens(
+  measurement: TokenMeasurement,
+  contextWindow: number,
+  summaryMaxTokens: number,
+  headroomTokens: number,
+): number | null {
+  const hiddenEnvelopeTokens = Math.max(0, measurement.totalTokens - measurement.surfaceTokens)
+  const summaryInputBudget = contextWindow
+    - summaryMaxTokens
+    - Math.max(headroomTokens, MIN_OVERFLOW_SUMMARY_HEADROOM_TOKENS)
+    - hiddenEnvelopeTokens
+  if (summaryInputBudget <= 0) return null
+  return Math.max(0, measurement.surfaceTokens - summaryInputBudget)
+}
+
 /**
  * Resolve the route that summarizes the conversation and selects its policy
  * override. The route that last answered already accepted this history; the
@@ -157,6 +185,7 @@ export class BasicCompactionEngine extends CompactionEngine {
   private readonly warnedPressureConfigTargets = new Set<string>()
   private readonly overflowRetries = new WeakMap<Agent, number>()
   private readonly overflowAgents = new WeakMap<Session, Agent>()
+  private readonly pressureFailures = new WeakSet<Agent>()
   /** Registered at construction; `summarize()` awaits it, so no read precedes readiness. */
   private readonly answeredRoute: Promise<ProjectionHandle<AnsweredRoute>>
 
@@ -213,6 +242,7 @@ export class BasicCompactionEngine extends CompactionEngine {
         }
         return next()
       }
+      if (this.pressureFailures.has(agent)) return next()
       try {
         const result = await this.compactIfNeeded(agent, 'pressure', signal)
         if (result !== null) logResult(result, 'step pressure')
@@ -222,12 +252,15 @@ export class BasicCompactionEngine extends CompactionEngine {
           this.warnedPressureConfigTargets.add(error.targetKey)
         }
         const message = error instanceof Error ? error.message : String(error)
-        ctx.logger.warn(`step compaction failed: ${message}; continuing the turn`)
+        ctx.logger.warn(`step compaction failed: ${message}; continuing the turn`
+          + (this.pressureFailures.has(agent) ? ' without further pressure summaries until idle' : ''))
       }
       return next()
     })
     ctx.on('agent/status', ({ agent, status }) => {
-      if (status === 'idle') this.overflowRetries.delete(agent)
+      if (status !== 'idle') return
+      this.overflowRetries.delete(agent)
+      this.pressureFailures.delete(agent)
     })
     // A successful response starts a fresh overflow-recovery sequence even
     // when tool calls continue the same turn into another request.
@@ -312,8 +345,9 @@ export class BasicCompactionEngine extends CompactionEngine {
   /**
    * Compact for replayed step-boundary pressure or one provider-confirmed context
    * overflow. Both triggers price the latest durable routed request envelope;
-   * overflow bypasses the normal threshold and retained-tail policy so it can
-   * force one useful balanced reduction.
+   * overflow bypasses the normal pressure threshold, but sizes the compacted
+   * prefix so the auxiliary summary request fits its own model context while
+   * retaining the newest history.
    * @param agent - agent whose latest durable routed request is measured.
    * @param trigger - normal step-boundary pressure or context-overflow recovery.
    * @param signal - live turn cancellation signal forwarded to summarization.
@@ -329,17 +363,64 @@ export class BasicCompactionEngine extends CompactionEngine {
     switch (trigger) {
       case 'pressure':
         return this.compactPressure(agent, header, signal, false)
-      case 'context-overflow': {
-        this.ctx.get('toolResultPruner')?.pruneSession(agent.session)
-        const measurement = this.ctx.tokenMeter.measure(agent.session)
-        const range = selectCompactableRange(agent.session, measurement, 0)
-        if (range === null) return null
-        return this.compactRegion(range.start, range.end, agent, signal)
-      }
+      case 'context-overflow':
+        return this.compactOverflow(agent, signal)
       /* v8 ignore next -- closed-union exhaustiveness guard */
       default:
         assertNever(trigger, 'compaction trigger')
     }
+  }
+
+  /**
+   * Compact the oldest balanced prefix whose replay fits the summary route's
+   * declared context window after its completion cap and headroom.
+   */
+  private async compactOverflow(agent: Agent, signal: AbortSignal): Promise<CompactionResult | null> {
+    const meter = this.ctx.tokenMeter
+    if (this.ctx.get('compactionCandidatePolicy') !== undefined) {
+      await this.assessPolicy(agent, 'context-overflow', meter.measure(agent.session).totalTokens, signal)
+    }
+    this.ctx.get('toolResultPruner')?.pruneSession(agent.session)
+    const measurement = meter.measure(agent.session)
+    const range = selectCompactableRange(agent.session, measurement, await this.overflowRetainBudget(agent, measurement, signal))
+    if (range === null) return null
+    return this.compactRegion(range.start, range.end, agent, signal, 'context-overflow')
+  }
+
+  /**
+   * Retained-tail budget for a forced overflow compaction. Without a declared
+   * summary-model `contextWindow`, or when that window leaves no summary-input
+   * budget, the whole balanced prefix is eligible.
+   * @param agent - agent whose summary route is resolved.
+   * @param measurement - current measurement of the pruned surface.
+   * @param signal - live turn cancellation signal.
+   * @returns surface tokens the selected range must leave uncompacted.
+   */
+  private async overflowRetainBudget(agent: Agent, measurement: TokenMeasurement, signal: AbortSignal): Promise<number> {
+    const { config, target } = await this.summaryRoute(agent)
+    if (target === undefined) return 0
+    let contextWindow: number | undefined
+    try {
+      contextWindow = (await this.ctx.llm.resolveModelInfo(target.provider, target.model, signal)).context?.contextWindow
+    } catch (error: unknown) {
+      // An unresolvable summary model declares no window; cancellation still wins.
+      signal.throwIfAborted()
+      this.ctx.logger.debug(`overflow summary budget unavailable for ${target.provider}/${target.model}: ${String(error)}`)
+    }
+    if (contextWindow === undefined) return 0
+    // routedTarget is defined: compactIfNeeded returned early otherwise.
+    // oxlint-disable-next-line typescript/no-non-null-assertion
+    const policy = resolveTargetPolicy(this.config, routedTarget(agent.session)!)
+    const retainTokens = overflowRetainTokens(measurement, contextWindow, config.maxTokens,
+      Math.max(policy.headroomTokens, config.headroomTokens))
+    if (retainTokens === null) {
+      this.ctx.logger.warn(
+        `context-overflow compaction cannot bound the summary input for ${target.provider}/${target.model} `
+        + `(${contextWindow}-token context); compacting the whole balanced prefix`,
+      )
+      return 0
+    }
+    return retainTokens
   }
 
   /** Price the proposed header; switch checks require history below its threshold. */
@@ -371,6 +452,9 @@ export class BasicCompactionEngine extends CompactionEngine {
     )
     if (measurement.totalTokens < spec.thresholdTokens) return null
 
+    if (this.ctx.get('compactionCandidatePolicy') !== undefined) {
+      await this.assessPolicy(agent, 'pressure', measurement.totalTokens, signal)
+    }
     // Once pressure qualifies, land the model-free pass before choosing a
     // summary range, then remeasure through the singleton replay fold.
     if (prune !== undefined) {
@@ -389,7 +473,7 @@ export class BasicCompactionEngine extends CompactionEngine {
           + `(${measurement.totalTokens} estimated tokens >= threshold ${spec.thresholdTokens})`,
         )
       }
-      result = await this.compactRegion(range.start, range.end, agent, signal)
+      result = await this.compactRegion(range.start, range.end, agent, signal, 'pressure')
       measurement = meter.measure(agent.session, header)
       if (measurement.totalTokens < spec.thresholdTokens) return result
     }
@@ -407,6 +491,7 @@ export class BasicCompactionEngine extends CompactionEngine {
    * @param end - inclusive last surface-node seq.
    * @param agent - owner of the target session, used by the summarizer.
    * @param signal - optional summarization cancellation signal.
+   * @param trigger - policy admission cause, defaulting to a manual request.
    * @returns the successful durable compaction result.
    */
   override async compactRegion(
@@ -414,9 +499,14 @@ export class BasicCompactionEngine extends CompactionEngine {
     end: SessionSeq,
     agent: Agent,
     signal?: AbortSignal,
+    trigger: CompactionPolicyTrigger = 'manual',
   ): Promise<CompactionResult> {
+    if (this.ctx.get('compactionCandidatePolicy') !== undefined) {
+      await this.assessPolicy(agent, trigger, this.ctx.tokenMeter.measure(agent.session).totalTokens, signal)
+    }
+    const dependencies = this.regionDependencies(agent, trigger)
     return compactSurfaceRegion(
-      this.regionDependencies(),
+      dependencies instanceof Promise ? await dependencies : dependencies,
       agent.session,
       start,
       end,
@@ -445,14 +535,18 @@ export class BasicCompactionEngine extends CompactionEngine {
         const operationSignal = AbortSignal.any([agentSignal, signal])
         try {
           operationSignal.throwIfAborted()
+          if (this.ctx.get('compactionCandidatePolicy') !== undefined) {
+            await this.assessPolicy(agent, 'manual', this.ctx.tokenMeter.measure(agent.session).totalTokens, operationSignal)
+          }
           const range = selectCompactableRange(
             agent.session,
             this.ctx.tokenMeter.measure(agent.session),
             0,
           )
           if (range === null) return null
+          const dependencies = this.regionDependencies(agent, 'manual')
           return await compactSurfaceRegion(
-            this.regionDependencies(),
+            dependencies instanceof Promise ? await dependencies : dependencies,
             agent.session,
             range.start,
             range.end,
@@ -488,11 +582,45 @@ export class BasicCompactionEngine extends CompactionEngine {
     }
   }
 
-  /** Bind the effective token meter and dynamically dispatched summarizer hook. */
-  private regionDependencies(): Parameters<typeof compactSurfaceRegion>[0] {
-    return {
+  /** Refuse the operation before any destructive step when an installed candidate policy declines it. */
+  private async assessPolicy(agent: Agent, trigger: CompactionPolicyTrigger,
+    beforeTokens: number, signal?: AbortSignal): Promise<void> {
+    const policy = this.ctx.get('compactionCandidatePolicy')
+    if (policy === undefined) return
+    const result = await policy.assess({ session: agent.session, trigger, beforeTokens, maxTokens: this.config.maxTokens,
+      ...signal === undefined ? {} : { signal } })
+    if (!result.admitted) throw new CompactionPolicyRejectionError(policy.id, result.block)
+  }
+
+  /** Resolve the summary route and its policy exactly as `summarize()` does by default. */
+  private async summaryRoute(agent: Agent): Promise<{ config: ResolvedConfig | ReturnType<typeof resolveTargetPolicy>
+    target: SummaryRoute | undefined }> {
+    const conversation = conversationTarget(agent, (await this.answeredRoute).stateOf(agent.session))
+    const config = conversation === undefined ? this.config : resolveTargetPolicy(this.config, conversation)
+    const target = completeRoute({ provider: config.summarizationProvider, model: config.summarizationModel }) ?? conversation
+    return { config, target }
+  }
+
+  /**
+   * Bind the effective token meter and dynamically dispatched summarizer hook.
+   * Only an installed candidate policy needs the summary route, so dependencies
+   * stay synchronous without one.
+   */
+  private regionDependencies(
+    agent: Agent,
+    trigger: CompactionPolicyTrigger,
+  ): RegionDependencies | Promise<RegionDependencies> {
+    const base: RegionDependencies = {
       meter: this.ctx.tokenMeter,
-      summarize: (input, owner, abort) => this.summarize(input, owner, abort),
+      trigger,
+      summarize: async (input, owner, abort) => {
+        try {
+          return await this.summarize(input, owner, abort)
+        } catch (error: unknown) {
+          if (trigger === 'pressure' && abort?.aborted !== true) this.pressureFailures.add(owner)
+          throw error
+        }
+      },
       recover: (error, agent, sourceEventSeqs, signal) => this.ctx.waterfall('compaction/summary-error', {
         session: agent.session,
         sourceEventSeqs,
@@ -500,6 +628,17 @@ export class BasicCompactionEngine extends CompactionEngine {
         ...signal === undefined ? {} : { signal },
       }, () => false),
     }
+    const policy = this.ctx.get('compactionCandidatePolicy')
+    if (policy === undefined) return base
+    return this.summaryRoute(agent).then(({ config, target }) => ({
+      ...base,
+      policy,
+      maxTokens: config.maxTokens,
+      target: () => {
+        if (target === undefined) throw new Error('compaction has no explicit summarization route')
+        return target
+      },
+    }))
   }
 }
 

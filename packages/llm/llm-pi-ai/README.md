@@ -35,6 +35,10 @@ Choose this adapter when the same composition serves several providers, when a r
 
 ### Configure provider routes
 
+Set `selectable: false` to mark a historical route in the registry and configuration directory. Its models remain resolvable. Selectors must filter these entries.
+
+For a loopback llama.cpp `openai-completions` route, set `llamaCppContextAdmission` with `safetyMarginTokens` and `minimumOutputTokens`. Before inference, the adapter renders and tokenizes the text request including tools. It caps output at the smaller context window (configured or live) minus input and margin, respecting smaller caller limits. Insufficient room raises `CONTEXT_WINDOW_EXCEEDED` for compaction. Advancing prompt evaluation on a new slot task refreshes the existing idle timer until the first stream chunk.
+
 Each profile may set a `retryPolicy`; omission uses normal mode with five retries. `apiKeyEnv` is a credential reference resolved per request through the harness credential seam, so no secret enters the configuration file; a reference that resolves to nothing fails the request with `MISSING_CREDENTIAL`. Omitting it leaves the route configured-but-keyless, which for an installed catalog route defers to pi-ai's provider-native ambient discovery.
 
 ```yaml

@@ -7,7 +7,7 @@ import { historicalChildCatalogSource } from '@deepseek-ai/dsh-session-format-v3
 import { SessionFormatUnsupportedMigrationError } from '@deepseek-ai/dsh-session-format'
 import type { SessionFormatJsonObject } from '@deepseek-ai/dsh-session-format'
 import type { SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
-import { parseGenerationLogFilename } from './format.ts'
+import { logicalHeader, parseGenerationLogFilename } from './format.ts'
 import type { JsonlCompression } from './format.ts'
 import { JsonlGenerationSourceChangedError, readDecodedJsonlSource } from './generation.ts'
 import type { JsonlPhysicalIdentity } from './generation.ts'
@@ -49,8 +49,10 @@ export async function prepareCatalogFacts(
       descriptorCount: 0, descriptor: null, sourcePath: source.path }
     let restored: Awaited<ReturnType<typeof readDecodedJsonlSource>>
     try {
+      const catalog = version <= 3 ? historicalSessionFormatCatalog : sessionFormatCatalog
+      const customV5 = version === 5 && compression === 'zstd'
       restored = await readDecodedJsonlSource(source.path, version, compression, {
-        createRestore: header => (version <= 3 ? historicalSessionFormatCatalog : sessionFormatCatalog).createRestore(header, {
+        createRestore: header => catalog.createRestore(logicalHeader(header, customV5), {
           recovery: 'recoverable', validation: 'current',
         }),
       }, signal)

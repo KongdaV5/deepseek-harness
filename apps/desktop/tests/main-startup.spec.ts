@@ -5,7 +5,7 @@ import { WINDOWS_TITLEBAR_HEIGHT } from '../src/windows-layout.ts'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { IpcMainInvokeEvent } from 'electron'
 import { join } from 'node:path'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import type { MenuItemConstructorOptions, MessageBoxOptions } from 'electron'
 import { DESKTOP_IPC, type DesktopUpdateState } from '../src/ipc.ts'
@@ -195,6 +195,7 @@ const harness = await vi.hoisted(async () => {
     getVersion: () => '1.0.0',
     getAppPath: (): string => 'desktop-test-app',
     setAppLogsPath: vi.fn(),
+    setPath: vi.fn(),
     getPath: vi.fn<(name: string) => string>(),
     setAboutPanelOptions: vi.fn<(options: Electron.AboutPanelOptionsOptions) => void>(),
     requestSingleInstanceLock: () => true,
@@ -360,6 +361,13 @@ vi.mock('../src/background-notice.ts', () => ({ DesktopBackgroundNotice: class {
   readonly close = harness.backgroundNotice.close
   readonly dispose = harness.backgroundNotice.dispose
 } }))
+vi.mock('node:fs', async (importOriginal) => {
+  const original = await importOriginal<typeof import('node:fs')>()
+  return { ...original, readFileSync: (path: string, encoding: 'utf8') => path === join('desktop-test-app', 'package.json')
+    ? JSON.stringify({ dshDesktopAppId: 'com.deepseek.dsh', dshMandatoryUpdatePolicy: harness.embeddedPolicy,
+      dshDesktopUpdateChannel: harness.packageChannel })
+    : original.readFileSync(path, encoding) }
+})
 vi.mock('node:fs/promises', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:fs/promises')>()
   return { ...original, readFile: vi.fn((path: Parameters<typeof original.readFile>[0], encoding?: 'utf8') => {
@@ -375,7 +383,11 @@ vi.mock('../src/login-shell-environment.ts', async importOriginal => ({
   readDesktopLoginShellEnvironment: harness.loginShell,
 }))
 vi.mock('../src/runtime-tree.ts', () => ({ readDesktopRuntime: () => ({ release: { version: '1.0.0' } }) }))
-vi.mock('../src/paths.ts', () => ({ resolveDesktopPaths: () => ({ profile: 'desktop-test-profile' }) }))
+vi.mock('../src/paths.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/paths.ts')>()
+  return { resolveDesktopPaths: (home?: string, profile?: 'desktop' | 'desktop-custom') => home === undefined
+    ? { profile: 'desktop-test-profile' } : actual.resolveDesktopPaths(home, profile) }
+})
 vi.mock('../src/project-manager.ts', () => ({
   DesktopProjectManager: class {
     readonly applyRelease = harness.applyRelease
@@ -537,6 +549,98 @@ afterEach(async () => {
 })
 
 describe('desktop main startup', () => {
+  function customBundle() {
+    const resourcesPath = realpathSync(harness.app.getPath('userData'))
+    harness.app.getPath.mockImplementation(name => name === 'userData' ? resourcesPath : join(resourcesPath, `desktop-test-${name}`))
+    vi.stubGlobal('process', { ...process, platform: 'darwin', arch: 'arm64', resourcesPath })
+    vi.spyOn(harness.app, 'getAppPath').mockReturnValue(resourcesPath)
+    writeFileSync(join(resourcesPath, 'package.json'), JSON.stringify({
+      dshDesktopAppId: 'dev.dsh.desktop.custom', dshDesktopProductFlavor: 'ds-harness',
+    }))
+    writeFileSync(join(resourcesPath, 'custom-build.json'), JSON.stringify({
+      schemaVersion: 1, buildFlavor: 'custom', product: 'DS Harness', productName: 'DS Harness',
+    }))
+    return resourcesPath
+  }
+
+  it.each(['{', 'null', '{"schemaVersion":1}'])('rejects invalid packaged metadata %s', async (value) => {
+    const { isCustomDesktop } = await import('../src/custom-build.ts')
+    const root = harness.app.getPath('userData')
+    writeFileSync(join(root, 'custom-build.json'), value)
+    expect(() => isCustomDesktop({ dshDesktopAppId: 'dev.dsh.desktop.custom', dshDesktopProductFlavor: 'ds-harness' }, root))
+      .toThrow(/Custom build metadata/u)
+  })
+
+  it('rejects a missing or non-file marker on the Custom manifest', async () => {
+    const { isCustomDesktop } = await import('../src/custom-build.ts')
+    const manifest = { dshDesktopAppId: 'dev.dsh.desktop.custom', dshDesktopProductFlavor: 'ds-harness' }
+    const root = harness.app.getPath('userData')
+    expect(() => isCustomDesktop(manifest, root)).toThrow(/inconsistent Custom/u)
+    mkdirSync(join(root, 'custom-build.json'))
+    expect(() => isCustomDesktop(manifest, root)).toThrow(/regular file/u)
+  })
+
+  it('rejects conflicting qualification paths and linked storage', async () => {
+    const { prepareCustomData } = await import('../src/custom-data.ts')
+    const { app } = await import('electron')
+    const root = realpathSync(harness.app.getPath('userData'))
+    const args = [`--dsh-qualification-root=${root}`]
+    expect(() => prepareCustomData(app, [...args, ...args], {})).toThrow(/Duplicate/u)
+    expect(() => prepareCustomData(app, args, { DSH_DESKTOP_REHEARSAL_ROOT: join(root, 'other') })).toThrow(/Conflicting/u)
+    expect(() => prepareCustomData(app, args, { DSH_DESKTOP_REHEARSAL_DSH_HOME: join(root, '..') })).toThrow(/escapes/u)
+    symlinkSync(root, join(root, 'dsh-home'), 'junction')
+    expect(() => prepareCustomData(app, args, {})).toThrow(/real directory/u)
+  })
+
+  it('isolates Custom storage and skips update polling even with an update feed', async () => {
+    const resources = customBundle()
+    writeFileSync(join(resources, 'app-update.yml'), 'provider: generic')
+    vi.stubEnv('DSH_HOME', '/unrelated')
+    const home = join(harness.app.getPath('appData'), '@deepseek-ai', 'dsh-harness-custom')
+    const host = await readyWorkspace()
+    expect(harness.app.setPath).toHaveBeenCalledWith('userData', join(home, 'electron'))
+    expect(host.profile).toBe(join(home, 'profiles', 'desktop-custom'))
+    expect(host.options.environment).toMatchObject({ DSH_HOME: home, DSH_DESKTOP_PROFILE: 'desktop-custom' })
+    harness.powerMonitor.emit('resume')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(harness.updateCheck).not.toHaveBeenCalled()
+  })
+
+  it('isolates qualification HOME while retaining the machine resource home', async () => {
+    const root = join(customBundle(), 'qualification')
+    vi.stubGlobal('process', { ...process, argv: ['app', `--dsh-qualification-root=${root}`] })
+    const host = await readyWorkspace()
+    expect(host.options.environment).toMatchObject({
+      DSH_HOME: join(root, 'dsh-home'), HOME: join(root, 'home'),
+      DSH_DESKTOP_MACHINE_RESOURCE_HOME: (await import('node:os')).userInfo().homedir,
+    })
+    expect(harness.app.setPath).toHaveBeenCalledWith('userData', join(root, 'electron', 'ds-harness'))
+  })
+
+  it('enters the Custom workspace without the account welcome or account stream', async () => {
+    customBundle()
+    const watch = vi.spyOn(harness, 'watchAccount')
+    await import('../src/main.ts')
+    await harness.preparing.promise
+    harness.prepared.resolve()
+    await harness.hostStarted.promise
+    const host = harness.hosts[0]!
+    host.fetch.mockResolvedValueOnce(Response.json({ loggedIn: false, hasApiKey: false, writable: false, localePreference: 'zh-CN', themePreference: 'dark' }))
+    host.ready.resolve()
+    const mainWindow = harness.windows[0]!
+    await mainWindow.shown.promise
+    expect(harness.windows).toHaveLength(1)
+    expect(harness.nativeTheme.themeSource).toBe('dark')
+    expect(watch).not.toHaveBeenCalled()
+  })
+
+  it('ignores packaged identity files during development', async () => {
+    customBundle()
+    harness.app.isPackaged = false
+    await readyForUpdate()
+    expect(harness.app.setPath).not.toHaveBeenCalled()
+  })
+
   it('starts the packaged Linux Host with Electron Node mode and the archived dsh directory', async () => {
     vi.stubGlobal('process', { ...process, platform: 'linux' })
     harness.app.isPackaged = true

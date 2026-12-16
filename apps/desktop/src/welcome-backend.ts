@@ -2,7 +2,11 @@ import type { ProductEvent } from '@deepseek-ai/dsh-client-product-analytics/typ
 /** Native welcome operations using the shared Web authentication and RPC APIs. */
 
 import { randomUUID } from 'node:crypto'
+import { HarnessError } from '@deepseek-ai/dsh-error'
 import { desktopAccountBackend, type DesktopAccountBackend } from './account-backend.ts'
+
+/** The Host answered but has no registered RPC endpoint for the request, such as a disabled `deepseek-account` plugin. */
+export const DESKTOP_WELCOME_ENDPOINT_UNAVAILABLE = 'DESKTOP_WELCOME_ENDPOINT_UNAVAILABLE'
 
 /** Metadata needed before the native entry or workspace becomes visible. */
 export interface WelcomeState {
@@ -21,7 +25,10 @@ export interface DesktopWelcomeBackend {
   readonly account: DesktopAccountBackend
   /** @param event - desktop-owned fields. @returns after local Host intake. */
   report(event: ProductEvent): Promise<void>
-  /** @returns Configured-key presence and the shared language and theme preferences, without credential values. */
+  /**
+   * @returns Configured-key presence and the shared language and theme preferences, without credential values;
+   * an unregistered account endpoint reads as signed out.
+   */
   read(): Promise<WelcomeState>
   /** @returns The saved UI language without account or provider requests. */
   readLocalePreference(): Promise<string | null>
@@ -60,6 +67,9 @@ export function connectDesktopWelcome(
       headers: { 'content-type': 'application/json', cookie },
       body: JSON.stringify({ type: 'client-request', rpcId, method, payload: { args: request.args } }),
     })
+    if (response.status === 404) {
+      throw new HarnessError(`desktop welcome: Web endpoint ${method} is unavailable`, DESKTOP_WELCOME_ENDPOINT_UNAVAILABLE)
+    }
     if (!response.ok) throw new Error('desktop welcome: Web request failed')
     const envelope: unknown = await response.json()
     if (!record(envelope) || envelope.type !== 'server-response' || envelope.rpcId !== rpcId
@@ -121,8 +131,13 @@ export function connectDesktopWelcome(
       Object.assign(states, batch)
     }
     if (ref !== undefined && !record(states[ref])) throw new Error('desktop welcome: missing credential metadata')
+    // A profile without the account plugin has no stored account credential.
+    const loggedIn = await account.state().then(state => state.status === 'credential-stored', (error: unknown) => {
+      if (error instanceof HarnessError && error.code === DESKTOP_WELCOME_ENDPOINT_UNAVAILABLE) return false
+      throw error
+    })
     return {
-      loggedIn: (await account.state()).status === 'credential-stored',
+      loggedIn,
       hasApiKey: Object.values(states).some(value => record(value) && value.configured === true),
       writable: ref !== undefined && record(states[ref]) && states[ref].writable === true,
       localePreference: localePreference(namespaces),

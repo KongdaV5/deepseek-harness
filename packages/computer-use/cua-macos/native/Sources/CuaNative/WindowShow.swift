@@ -69,6 +69,7 @@ extension AXWorker {
             .object(["windowId": .string(String(id)), "dispatched": .bool(dispatched),
                      "foregroundChanged": changed])
         }
+        nonisolated(unsafe) let access = access
         let initial = NativePlatform.foregroundAppWindow()
         func foregroundChange() -> JSONValue {
             let final = NativePlatform.foregroundAppWindow()
@@ -76,14 +77,14 @@ extension AXWorker {
                                                 afterPID: final.pid, afterWindow: final.windowID)
         }
         let animation = await ApplicationCatalog.animationDuration
-        var activeRestoration: WindowRestoration?
+        nonisolated(unsafe) let active = RestorationSlot()
         func restoration() throws -> WindowRestoration {
-            if let activeRestoration { return activeRestoration }
+            if let existing = active.value { return existing }
             guard let pid = initial.pid else { throw unavailable("Cannot identify the application to return focus to.") }
             let created = try WindowRestoration(owner: owner, access: access, previousPID: pid, previousWindow: initial.windowID,
                 cancellation: cancellation, sessionState: sessionState, animation: animation, deadline: deadline,
                 shelf: shelf, appScoped: requested == nil)
-            activeRestoration = created
+            active.value = created
             return created
         }
         /// What the selected window needs before it is shown; resolving it changes nothing on the desktop.
@@ -143,6 +144,11 @@ func elsewhere(_ reason: String) -> NativeFailure {
 }
 
 /// Only the window and foreground captured for this request can receive restoration actions.
+/// The restoration that one show creates on first use and reuses for its later steps.
+private final class RestorationSlot {
+    var value: WindowRestoration?
+}
+
 private final class WindowRestoration {
     let owner: ProcessIdentity
     private var targetID: UInt32?

@@ -105,6 +105,8 @@ turn/end
 
 `turn/*`、`step/*`、`system/message`、`user/message`、`assistant/message`、`assistant/attempt` 和 `tool/*` 是持久会话事件；其余是分属三个事件域的实时扩展点。`agent/assistant-stream` 发布进程本地 start、瞬态 chunk 与 end frame。loop 会在 committed end frame 前把完整紧凑 stream 提交为一个 message 或仅日志 attempt；Web Session-follow adapter 是该 live event 唯一的远程消费方。`agent/pre-step`、`agent/request`、`llm/stream` 和三个 `tools/*` 事件是 waterfall（瀑布式事件），其监听器必须调用 `next()` 才能委托下去；`agent/turn-stopping` 是 serial 事件，没有 `next()`。
 
+若轮次所选 provider 由可选的 `externalModelProviders` 目录声明，循环在 Local 提示词与工具组装之前分发 `agent/resolve-external-turn` waterfall。返回的 executor 在自身运行时中执行每个步骤；循环仍记录请求记录、已接纳的用户消息、assistant 结算与 `turn/end`，并以 `agent/external-turn-event` 发出公开运行时活动。声明的 provider 缺少 executor 时该轮失败；循环从不替换为 Local 路由。
+
 创建、恢复和 fork 都通过 [`ctx.agents`](../packages/core/agent-loop/README.zh.md#use-this-package)，由其委托给循环注册的工厂；它们使用从 `ctx.sessionData` 获取、由循环持有的 `SessionData`（[生命周期](../packages/core/agent-loop/README.zh.md#understand-the-implementation)）；共享前缀的后端先持久化父前缀。setup 在 Session 进入 SessionStore 并完成 `session/created` 之后、`agent/created` 之前运行；收尾事件先于移除提交。
 
 注入的上下文等待正常唤醒。`inbox` 投影记录队列和[为尚未开启的步骤领取的消息](../packages/core/agent-loop/README.zh.md#returned-input)，独立于 Agent 的生命周期。

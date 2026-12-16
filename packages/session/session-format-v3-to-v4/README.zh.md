@@ -100,6 +100,8 @@ const artifact = restore.finish()
 <a id="extension-data"></a>
 ### 扩展数据
 
+旧定制版的 `codex/subscription-state`、`task/checkpoint` 和 `task/result-manifest` 元数据转换为可忽略的 `plugin:` 记录。读取器检查载荷容器，拒绝携带表面操作或消息引用的记录。V3 迁移使用同一份序号映射重算检查点中的工具证据引用。保留的载荷由对应插件解释。
+
 V3 未知内容标签变为 `plugin:<original-type>`，其他字段原样保留且不作解释。流起始块的 `blockType` 使用相同标签，其他字段的原始键和值均保留。内容标签的已有前缀会再次添加，使不同旧名称保持不同。不遍历实参、回放状态和插件内容字段。这些名称不会加载或执行插件。
 
 请求工具定义保留自有字段的原始名称和值，包括普通扩展元数据。若定义拥有顶层 `deferLoading` 字段，则拒绝 V3 迁移：该字段仅在 V4 中定义，因此本迁移边不为它赋予历史含义。嵌套参数数据保持不变。原生 V4 对 `deferLoading: true` 的接纳规则不变。

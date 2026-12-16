@@ -37,16 +37,16 @@
 }
 
 .title {
-  font-size: 14px;
+  font-size: clamp(12px, var(--dsh-content-font-size, 14px), 20px);
   font-weight: 400;
-  line-height: 22px;
+  line-height: max(22px, calc(1em + 8px));
   color: var(--dsw-alias-label-primary);
 }
 
 .desc {
-  font-size: 12px;
+  font-size: clamp(11px, calc(var(--dsh-content-font-size, 14px) - 2px), 18px);
   font-weight: 400;
-  line-height: 18px;
+  line-height: max(18px, calc(1em + 6px));
   color: var(--dsw-alias-label-tertiary);
 }
 

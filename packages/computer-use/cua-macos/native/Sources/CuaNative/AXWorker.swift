@@ -128,7 +128,7 @@ actor AXWorker {
     }
     /// Validates a hover change without applying it, and returns the step that applies it.
     private func resolveHover(_ element: AXUIElement?, windowID: UInt32, handle: String) throws -> () async throws -> DriverOutcome {
-        let hover = hovers[handle] ?? AXHover()
+        nonisolated(unsafe) let hover = hovers[handle] ?? AXHover()
         hovers[handle] = hover
         guard let change = try hover.resolve(to: element, in: windowID, access: ax()) else {
             throw NativeFailure(code: "HOVER_UNAVAILABLE", message: WindowPointerInput.hoverUnavailableMessage(
@@ -489,10 +489,10 @@ actor AXWorker {
             let system = try method == "pressKey" && (params.optionalBoolean("useSystemInput") ?? false)
             let recipient = system ? identity : try ax().keyboardRecipient(identity, catalog: catalog, budget: &recovery)
             try NativePlatform.verify(recipient)
-            let keyboard = inputs().0
+            nonisolated(unsafe) let keyboard = inputs().0
             if method == "typeText" {
                 let text = try params.string("text")
-                let input = try keyboard.resolveText(text, to: recipient.pid)
+                nonisolated(unsafe) let input = try keyboard.resolveText(text, to: recipient.pid)
                 return ResolvedOperation {
                     let changes = keyboardActivity != nil && !text.isEmpty ? TextFocusChanges(pid: recipient.pid) : nil
                     var activity = TextWindowActivity()
@@ -651,7 +651,7 @@ actor AXWorker {
                 let requestedWindow = try params.optionalWindowID()
                 if let requestedWindow { try coordinateSnapshot(handle, params, requestedWindow) }
                 let selected = try element(handle, params)
-                let enclosing = try ax().enclosingWindow(selected)
+                nonisolated(unsafe) let enclosing = try ax().enclosingWindow(selected)
                 if let requestedWindow, enclosing.id != requestedWindow {
                     throw NativeFailure(code: "STALE_SNAPSHOT", message: "Element belongs to window \(enclosing.id); select that window and read its tree")
                 }

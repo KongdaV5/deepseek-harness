@@ -12,8 +12,8 @@
   outline: none;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: clamp(11px, calc(var(--dsh-content-font-size, 14px) - 1px), 19px);
+  line-height: max(20px, calc(1em + 7px));
   font-weight: 500;
   cursor: pointer;
 }

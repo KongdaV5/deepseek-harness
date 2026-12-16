@@ -31,6 +31,8 @@ import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { z } from 'zod'
 import { createNativeFixture, png } from '../../../../snapshots/session/cua-run-code/native-channel.mjs'
+import UserQuestions from '@deepseek-ai/dsh-user-questions'
+import ComputerUseGroup from '../src/runtime-group.ts'
 import { CuaConfig, installCua } from '../src/index.ts'
 import { COMMON_GUIDANCE, PLATFORM_INPUT_NOTES } from '../src/guidance.ts'
 import { Request } from '../src/protocol.ts'
@@ -73,7 +75,7 @@ class ProgramModel extends LlmAdapter {
   }
 }
 
-async function setup(programs: readonly string[], platform = 'macos', selectorPid?: number, presetFree = false, heldInputState = false, timeoutMs = 30_000, disposeNative?: (state: { closedChannels: number }) => Promise<void>) {
+async function setup(programs: readonly string[], platform = 'macos', selectorPid?: number, presetFree = false, heldInputState = false, timeoutMs = 30_000, disposeNative?: (state: { closedChannels: number }) => Promise<void>, desktopProvider?: string) {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-cua-run-code-'))
   const ctx = new Context()
   onTestFinished(async () => {
@@ -134,29 +136,143 @@ async function setup(programs: readonly string[], platform = 'macos', selectorPi
     ...name === 'cua' ? { config: { timeoutMs, allowedApps: [{ id: 'a'.repeat(64), name: 'Fixture', executablePath: '/fixture/app' }] } } : {},
   }))
   const configPath = join(directory, 'cordis.yml')
-  await writeFile(configPath, JSON.stringify(entries, null, 2) + '\n')
+  const disable = desktopProvider ? ctx.provide('cuaEnabled', true) : undefined
+  const rows = desktopProvider ? entries.map(entry => entry.id === 'cua'
+    ? { id: 'runtime', name: 'cordis:groupFixture', group: true, config: [{ ...entry, inject: ['cuaEnabled'] }] }
+    : entry) : entries
+  await writeFile(configPath, JSON.stringify(rows, null, 2) + '\n')
   ctx.baseUrl = pathToFileURL(directory).href + '/'
   await ctx.plugin(Loader)
-  Object.assign(ctx.loader.builtins, modules, { include: Include })
+  Object.assign(ctx.loader.builtins, modules, { include: Include, groupFixture: { default: ComputerUseGroup } })
   await ctx.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(configPath).href } })
   await ctx.loader.await()
   for (const entry of ctx.loader.entries()) await entry.fiber?.await()
   const model = new ProgramModel(programs)
-  ctx.llm.registerAdapter(['cua-fixture'], model)
+  ctx.llm.registerAdapter([desktopProvider ?? 'cua-fixture'], model)
   const handle = await ctx.agents.create({ sessionId: brandString<SessionId>('cua-standard-composition'), meta: { cwd: directory },
-    agentOptions: { provider: 'cua-fixture', model: 'vision' },
+    agentOptions: { provider: desktopProvider ?? 'cua-fixture', model: 'vision' },
     ...presetFree ? {} : { setup: async (owner: Context) => { await ctx.agentPresets.mount(owner, 'standard') } },
   })
   const agent = handle.agent
   const provider = [...ctx.loader.entries()].find(entry => entry.options.id === 'cua')
   if (provider?.fiber === undefined) throw new Error('Loader did not activate the CUA fixture provider')
-  return { ctx, native, guarded, model, agent, handle, provider: provider.fiber,
+  return { ctx, native, guarded, model, agent, handle, disable, provider: provider.fiber,
     run: () => {
       agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Inspect and increment the fixture counter.' }], source: { kind: 'user' } }))
       return agent.whenIdle()
     },
   }
 }
+
+const guardedProgram = 'var app = await cua.getApp("test.fixture"); var win = await app.getWindow("7"); await win.getAccessibilityTree(); await win.click("0")'
+
+async function desktop(provider = 'magpie', programs = [guardedProgram]) {
+  const f = await setup(programs, 'macos', undefined, false, true, 30_000, undefined, provider)
+  await f.ctx.plugin(UserQuestions)
+  return f
+}
+
+it('guards desktop program actions despite persistent app consent and refuses replay', async () => {
+  const f = await desktop()
+  const answer = vi.fn(async () => ({ answers: [{ id: 'cua-action', selected: ['Allow once'] }] }))
+  f.ctx.on('user-questions/request', answer)
+  await f.run()
+  expect(f.native.state.count, JSON.stringify(f.agent.session.deriveMessages().filter(m => m.role === 'tool'))).toBe(1)
+  expect(answer).toHaveBeenCalledOnce()
+  f.model.restart([guardedProgram])
+  await f.run()
+  expect(f.native.state.count).toBe(1)
+  expect(answer).toHaveBeenCalledOnce()
+  expect(JSON.stringify(f.agent.session.deriveMessages())).toContain('NO_REPLAY')
+})
+
+it('keeps desktop ownership across steps that carry appended plugin context', async () => {
+  const f = await desktop('magpie', [
+    'var app = await cua.getApp("test.fixture"); var win = await app.getWindow("7"); await win.getAccessibilityTree()',
+    'await win.click("0")',
+  ])
+  f.ctx.on('agent/pre-step', async (_payload, next) => {
+    const decision = await next()
+    if (decision.kind !== 'enter') return decision
+    const reminder = createUserMessage({ content: [{ type: 'text', text: 'Plugin reminder' }], source: { kind: 'ptc-mode' } })
+    return { ...decision, messages: [...decision.messages, reminder] }
+  })
+  f.ctx.on('user-questions/request', async () => ({ answers: [{ id: 'cua-action', selected: ['Allow once'] }] }))
+  await f.run()
+  const results = f.agent.session.deriveMessages().filter(m => m.role === 'tool')
+  expect(results.map(result => result.isError), JSON.stringify(results)).toEqual([false, false])
+  expect(f.native.state.count).toBe(1)
+})
+
+it('rejects a scheduled desktop program', async () => {
+  const f = await desktop()
+  const source = { kind: 'schedule' } as const
+  f.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Scheduled work' }], source }))
+  await f.agent.whenIdle()
+  expect(JSON.stringify(f.agent.session.deriveMessages())).toContain('CUA_ORIGIN_DENIED')
+  expect(f.native.state.openedChannels).toBe(0)
+})
+
+it('keeps the desktop busy during approval and cancels the question on global disable', async () => {
+  const f = await desktop()
+  const asked = Promise.withResolvers<AbortSignal>()
+  f.ctx.on('user-questions/request', async ({ signal }) => {
+    if (!signal) throw new Error('Expected a cancellable desktop question')
+    asked.resolve(signal)
+    await new Promise<void>((resolve) => { signal.addEventListener('abort', () => { resolve() }, { once: true }) })
+    return { answers: [{ id: 'cua-action', selected: ['Allow once'] }] }
+  })
+  const running = f.run()
+  const pending = await asked.promise
+  const other = await f.ctx.agents.create({ sessionId: brandString<SessionId>('other-desktop'),
+    agentOptions: { provider: 'magpie', model: 'vision' },
+    setup: async (owner) => { await f.ctx.agentPresets.mount(owner, 'standard') },
+  })
+  f.model.restart([guardedProgram])
+  other.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Second task' }], source: { kind: 'user' } }))
+  await other.agent.whenIdle()
+  expect(JSON.stringify(other.agent.session.deriveMessages())).toContain('BUSY')
+  f.disable?.()
+  await f.ctx.loader.await()
+  await running
+  expect(pending.aborted).toBe(true)
+  expect(f.native.state.count).toBe(0)
+})
+
+it('does not send a denied desktop action', async () => {
+  const f = await desktop()
+  f.ctx.on('user-questions/request', async () => ({ answers: [{ id: 'cua-action', selected: ['Deny'] }] }))
+  await f.run()
+  expect(JSON.stringify(f.agent.session.deriveMessages())).toContain('CUA_ACTION_DENIED')
+  expect(f.native.state.count).toBe(0)
+})
+
+it('cancels an in-flight desktop action on global disable', async () => {
+  const f = await desktop()
+  f.ctx.on('user-questions/request', async () => ({ answers: [{ id: 'cua-action', selected: ['Allow once'] }] }))
+  const started = f.native.holdNextClick()
+  const running = f.run()
+  await started
+  f.disable?.()
+  await f.ctx.loader.await()
+  await running
+  expect(f.native.events).toContain('native-cancelled')
+  expect(f.native.state.count).toBe(0)
+})
+
+it('blocks fresh desktop calls after interruption leaves an action uncertain', async () => {
+  const f = await desktop()
+  f.ctx.on('user-questions/request', async () => ({ answers: [{ id: 'cua-action', selected: ['Allow once'] }] }))
+  const started = f.native.holdNextClick()
+  const running = f.run()
+  await started
+  f.agent.cancel({ kind: 'user' })
+  await running
+  f.model.restart(['await cua.listApps()'])
+  await f.run()
+  expect(JSON.stringify(f.agent.session.deriveMessages().filter(m => m.role === 'tool').at(-1))).toContain('NO_REPLAY')
+  expect(f.native.state.count).toBe(0)
+})
 
 it('presents the object API, retains raw bindings and CUA objects, and preserves guarded calls and screenshots', async () => {
   const { ctx, native, guarded, model, agent, provider, run } = await setup(programs)

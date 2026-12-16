@@ -31,6 +31,8 @@
     "check:package": "tsx scripts/package-target.ts --check",
     "restore:mac-proxy": "tsx scripts/macos-notarization-proxy.ts",
     "package:dir": "tsx scripts/package-target.ts --dir",
+    "package:custom": "DSH_DESKTOP_CUSTOM=1 tsx scripts/package-target.ts mac-arm64 --unsigned --dir",
+    "install:custom": "tsx --tsconfig ../../tsconfig.base.json scripts/install-custom.ts",
     "package:mac:arm64": "tsx scripts/package-target.ts mac-arm64",
     "package:mac:arm64:unsigned": "tsx scripts/package-target.ts mac-arm64 --unsigned",
     "package:mac:arm64:dir": "tsx scripts/package-target.ts mac-arm64 --dir",

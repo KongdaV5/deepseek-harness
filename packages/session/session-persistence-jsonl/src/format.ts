@@ -348,8 +348,22 @@ function refuseForeignFormatVersion(parsed: object): void {
   )
 }
 
+/**
+ * Translate only a selected Custom generation. Its physical rows use the V4 codec.
+ * @param value - parsed physical header.
+ * @param customV5 - whether the filename selects Custom V5.
+ * @returns the header for the installed catalog.
+ */
+export function logicalHeader(value: unknown, customV5: boolean): unknown {
+  if (!customV5) return value
+  if (typeof value !== 'object' || value === null || !('version' in value) || value.version !== 5) {
+    throw new Error('session generation filename identifies v5 but its header does not')
+  }
+  return { ...value, version: 4 }
+}
+
 /** Parse one complete header record supplied independently from event rows. */
-function parseHeaderRecord(record: Buffer): { readonly meta: SessionHeader; readonly restore: SessionFormatRestore } {
+function parseHeaderRecord(record: Buffer, customV5: boolean): { readonly meta: SessionHeader; readonly restore: SessionFormatRestore } {
   if (record.length === 0 || record.at(-1) !== 0x0A || record.indexOf(0x0A) !== record.length - 1) {
     throw new Error('empty or header-less session log')
   }
@@ -359,6 +373,7 @@ function parseHeaderRecord(record: Buffer): { readonly meta: SessionHeader; read
   } catch {
     throw new Error('corrupt session log: header line is not valid JSON')
   }
+  parsed = logicalHeader(parsed, customV5)
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     throw new Error('corrupt session log: first line is not a JSON object')
   }
@@ -400,13 +415,15 @@ export class SessionLogScanner {
 
   /**
    * Create an event scanner from exactly one newline-terminated header record.
+   * @param customV5 - require the Custom V5 physical header for a selected compressed V5 file.
    * @param headerRecord - the complete first JSONL record, including its newline.
    */
   constructor(
     headerRecord: Buffer,
     private readonly recovery: SessionFormatRecovery = 'recoverable',
+    private readonly customV5 = false,
   ) {
-    const parsed = parseHeaderRecord(headerRecord)
+    const parsed = parseHeaderRecord(headerRecord, customV5)
     this.meta = parsed.meta
     this.restore = parsed.restore
     this.inputBytes = headerRecord.length
@@ -468,7 +485,7 @@ export class SessionLogScanner {
   finish(): SessionLogScan {
     this.finished = true
     const artifact = this.restore.finish()
-    assertReleasedV4Relationships(artifact, KNOWN_SESSION_EVENT_TYPES)
+    assertReleasedV4Relationships(artifact, KNOWN_SESSION_EVENT_TYPES, this.customV5)
     return {
       meta: this.meta,
       inheritedEventCount: SessionLogOffset(artifact.inheritedEventCount),

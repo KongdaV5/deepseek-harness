@@ -66,6 +66,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { requestImageTarget, toPiContext } from './context.ts'
+import { admitLlamaCppRequest, startLlamaCppProgressMonitor, type LlamaCppProgressMonitor } from './context-admission.ts'
 import { resolveImageRequestBudget } from './image-policy.ts'
 import { conversationUpdates, createModels, getSupportedThinkingLevels } from './models.ts'
 import { toStreamChunks } from './stream.ts'
@@ -378,7 +379,12 @@ export class PiAiAdapter extends LlmAdapter {
     // The configured name, not the route key: `displayName` exists so a
     // deployment can label a route, and a label only the configuration surface
     // reads would leave every selector showing the raw key.
-    return { id: provider, name: this.current().profiles.get(provider)?.displayName ?? provider }
+    const profile = this.current().profiles.get(provider)
+    return {
+      id: provider,
+      name: profile?.displayName ?? provider,
+      ...profile?.selectable === false ? { selectable: false } : {},
+    }
   }
 
   override providerRetryPolicy(provider: string): ResolvedRetryPolicy | undefined {
@@ -486,6 +492,9 @@ export class PiAiAdapter extends LlmAdapter {
       : AbortSignal.any([options.signal, consumer.signal])
     const streamIdleTimeoutMs = profile.streamIdleTimeoutMs
     using watchdog = idleWatchdog(upstream, streamIdleTimeoutMs, 'LLM_STREAM_IDLE_TIMEOUT')
+    // pi-ai serializes callback exceptions into stream errors, losing the recovery code.
+    let admissionFailure: LlmError | undefined
+    let monitor: LlamaCppProgressMonitor | undefined
 
     try {
       const containsImage = options.messages.some(message => contentHasImage(message.content))
@@ -526,6 +535,24 @@ export class PiAiAdapter extends LlmAdapter {
         ...options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) },
         signal: watchdog.signal,
         headers: requestHeaders(profile.headers, options, model.baseUrl, this.config.prepareHeaders),
+        ...profile.llamaCppContextAdmission === undefined ? {} : {
+          onPayload: async (payload: unknown, requestModel: Model<Api>) => {
+            try {
+              const admitted = await admitLlamaCppRequest(
+                payload, requestModel, profile, options.maxTokens ?? model.maxTokens, watchdog.signal,
+              )
+              monitor = await startLlamaCppProgressMonitor({
+                model: requestModel, profile, signal: watchdog.signal,
+                expectedPromptTokens: admitted.inputTokens, pulse: () => { watchdog.pulse() },
+              })
+              return admitted.payload
+            } catch (error) {
+              admissionFailure = error instanceof LlmError ? error
+                : new LlmError('Local context admission failed', 'PI_AI_ERROR', { cause: error })
+              throw admissionFailure
+            }
+          },
+        },
       })
       const chunks = toStreamChunks(events, model.contextWindow, options.signal, model.id, digest, () => lastResponse)
       const iterator = chunks[Symbol.asyncIterator]()
@@ -533,6 +560,11 @@ export class PiAiAdapter extends LlmAdapter {
       try {
         while (true) {
           const result = await watchdog.next(iterator)
+          if (admissionFailure !== undefined) throw admissionFailure
+          if (monitor !== undefined) {
+            await monitor.stop()
+            monitor = undefined
+          }
           if (result.done) {
             exhausted = true
             return
@@ -555,9 +587,10 @@ export class PiAiAdapter extends LlmAdapter {
       if (options.signal?.aborted) {
         throw new LlmError('pi-ai request aborted by caller', 'ABORTED', { cause: error })
       }
-      throw error
+      throw admissionFailure ?? error
     } finally {
       consumer.abort('pi-ai stream consumer stopped')
+      await monitor?.stop()
     }
   }
 }

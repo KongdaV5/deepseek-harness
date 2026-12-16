@@ -1,4 +1,5 @@
 /** Native Computer Use rows owned by the active profile. */
+import { DesktopSafety } from './desktop-safety.ts'
 import { Inject, type Context } from '@deepseek-ai/cordis'
 import { Group, type EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 
@@ -10,11 +11,14 @@ export default class ComputerUseGroup extends Group {
 
   constructor(ctx: Context, rows: EntryOptions[]) {
     super(ctx, rows)
+    const safety = new DesktopSafety(ctx)
+    ctx.provide('cuaDesktopSafety', safety)
     ctx.inject(['cuaEnabled'], async (scope) => {
       scope.effect(() => async () => {
         this.enabled = false
         await this.update(this.config)
       })
+      safety.listen(scope)
       this.enabled = true
       await this.update(this.config)
     })

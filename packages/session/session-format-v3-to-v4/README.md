@@ -100,6 +100,8 @@ A malformed canonical wrapper raises a format error. Nested results are unsuppor
 <a id="extension-data"></a>
 ### Extension data
 
+Custom `codex/subscription-state`, `task/checkpoint` and `task/result-manifest` metadata become ignorable `plugin:` records. The reader checks the payload container and rejects surface operations or message references. The V3 migration remaps checkpoint tool evidence through the same sequence map as other local references. Plugin owners interpret the retained payloads.
+
 Unknown V3 content tags become `plugin:<original-type>`; all other fields remain unchanged and opaque. Stream starts use the same tag in `blockType`; every other field retains its original key and value. An existing prefix on a content tag is prefixed again, keeping distinct old names distinct. Arguments, replay state, and plugin content fields are not traversed. These names do not load or execute plugins.
 
 Request-tool definitions retain their own field names and values, including ordinary extension metadata. A definition with its own top-level `deferLoading` field refuses V3 migration: the field is defined only in V4, so this edge assigns it no historical meaning. Nested parameter data is unchanged. Native V4 admission of `deferLoading: true` is unchanged.

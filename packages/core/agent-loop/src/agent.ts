@@ -11,6 +11,8 @@ import type {
   AgentOptions,
   AgentStatus,
   CancelOptions,
+  ExternalTurnExecutor,
+  ExternalTurnSelection,
   ModelSelection,
   ModelSelectionProjectionState,
   InboxTarget,
@@ -67,10 +69,13 @@ type PreparedStep =
     kind: 'enter'
     messages: UserMessage[]
     startsRequestSeries?: true
-    assembly: PromptAssembly
     selection: Readonly<ModelSelection>
-    /** Entries the step declared; its tool batch and program calls execute only these. */
-    toolStep: ToolStep
+    /** Local prompt and tool state; absent when an external executor owns the turn. */
+    local?: {
+      assembly: PromptAssembly
+      /** Entries the step declared; its tool batch and program calls execute only these. */
+      toolStep: ToolStep
+    }
   }
 
 /** Remove adapter-derived values before plugins propose the next request config. */
@@ -283,23 +288,38 @@ export class ReactLoopAgent implements Agent {
     }
   }
 
-  private async preStep(target: InboxTarget, position: { turn: number; step: number }): Promise<PreparedStep> {
+  /**
+   * Claim and propose one step. An external turn passes its frozen selection
+   * and skips Local prompt, runtime-context, and tool assembly.
+   */
+  private async preStep(
+    target: InboxTarget,
+    position: { turn: number; step: number },
+    externalSelection?: ExternalTurnSelection,
+  ): Promise<PreparedStep> {
     /* v8 ignore next -- private callers establish the running phase before proposing a step */
     if (this.phase.kind !== 'running') throw new Error(`agent "${this.id}": pre-step outside running phase`)
     const signal = this.phase.abort.signal
     const claimed = this.inbox.claim(target, position.turn)
-    const selection = this.model.current()
+    const selection = externalSelection ?? this.model.current()
     if (selection === undefined) {
       throw new Error(`agent "${this.id}" has no provider/model: set AgentOptions.provider and AgentOptions.model or record a model selection`)
     }
-    const toolStep = ToolStep.capture(this.loopCtx.tools, this)
-    const assembly = await this.loopCtx.systemPrompt.assemble({ ...assembleContextFor(this, signal), modelSelection: selection, toolStep })
-    signal.throwIfAborted()
+    let local: { assembly: PromptAssembly; toolStep: ToolStep } | undefined
+    if (externalSelection === undefined) {
+      const toolStep = ToolStep.capture(this.loopCtx.tools, this)
+      const assembly = await this.loopCtx.systemPrompt.assemble({
+        ...assembleContextFor(this, signal),
+        modelSelection: selection,
+        toolStep,
+      })
+      signal.throwIfAborted()
+      local = { assembly, toolStep }
+    }
     const decision = await this.dispatch.waterfall(
       'agent/pre-step', { messages: claimed, ...position, signal, modelSelection: selection },
       (): Promise<PreStepDecision> => {
-        const sections = renderContextSections(assembly)
-        const context = this.runtimeContext.project(sections)
+        const context = local === undefined ? undefined : this.runtimeContext.project(renderContextSections(local.assembly))
         return Promise.resolve<PreStepDecision>({
           kind: 'enter',
           messages: context === undefined ? claimed : [...claimed, context],
@@ -308,7 +328,45 @@ export class ReactLoopAgent implements Agent {
     )
     signal.throwIfAborted()
     if (decision.kind === 'reject') return decision
-    return { ...decision, assembly, selection, toolStep }
+    return { ...decision, selection, ...local === undefined ? {} : { local } }
+  }
+
+  /**
+   * Freeze the turn route when a declared external provider owns it.
+   * @returns the frozen selection, or `undefined` for Local execution.
+   */
+  private externalSelection(): ExternalTurnSelection | undefined {
+    const current = this.model.current()
+    if (current === undefined) return undefined
+    const declared = this.loopCtx.get('externalModelProviders')?.listProviders()
+      .some(provider => provider.id === current.provider) === true
+    if (!declared) return undefined
+    return Object.freeze({
+      provider: current.provider,
+      model: current.model,
+      ...current.reasoningEffort === undefined ? {} : { reasoningEffort: current.reasoningEffort },
+    })
+  }
+
+  /**
+   * Resolve the executor for a frozen external route.
+   * @param selection - the turn's frozen external selection.
+   * @param signal - the admitted turn's abort signal.
+   * @returns the executor serving `selection.provider`.
+   * @throws when no executor serves the declared provider; Local execution is never substituted.
+   */
+  private async resolveExternalExecutor(selection: ExternalTurnSelection, signal: AbortSignal): Promise<ExternalTurnExecutor> {
+    const executor = await this.dispatch.waterfall(
+      'agent/resolve-external-turn',
+      { selection, signal },
+      () => Promise.resolve<ExternalTurnExecutor | undefined>(undefined),
+    )
+    signal.throwIfAborted()
+    if (executor === undefined) throw new Error(`external provider "${selection.provider}" has no turn executor`)
+    if (executor.providerId !== selection.provider) {
+      throw new Error(`external turn executor for "${executor.providerId}" cannot serve "${selection.provider}"`)
+    }
+    return executor
   }
 
   /** Open one turn before claiming its first proposed step. */
@@ -329,10 +387,15 @@ export class ReactLoopAgent implements Agent {
     let turnEnds: TurnEndReason | null = null
     let target: InboxTarget = 'next-turn'
     try {
+      const externalSelection = this.externalSelection()
+      // Local turns stay synchronous up to their first claim; only a declared external route awaits resolution.
+      const external = externalSelection === undefined
+        ? undefined
+        : { selection: externalSelection, executor: await this.resolveExternalExecutor(externalSelection, signal) }
       while (true) {
         signal.throwIfAborted()
         const step = phase.step + 1
-        const decision = await this.preStep(target, { turn, step })
+        const decision = await this.preStep(target, { turn, step }, external?.selection)
         if (decision.kind === 'reject') {
           turnEnds = { kind: 'blocked' }
           return false
@@ -354,7 +417,9 @@ export class ReactLoopAgent implements Agent {
         try {
           // max-tokens is sticky: once any step hits the ceiling, later steps
           // that complete normally must not downgrade the turn outcome.
-          const stepEnd = await this.step(decision)
+          const stepEnd = external === undefined
+            ? await this.step(decision)
+            : await this.externalStep(decision, external.executor, external.selection)
           // max-tokens stays sticky: a later completed step must not
           // downgrade the turn outcome.
           if (turnEnds === null || turnEnds.kind !== 'max-tokens') turnEnds = stepEnd
@@ -426,7 +491,9 @@ export class ReactLoopAgent implements Agent {
     const { turn, step, abort: { signal } } = this.phase
     signal.throwIfAborted()
 
-    const { assembly } = decision
+    /* v8 ignore next -- preStep assembles Local state whenever no external executor owns the turn */
+    if (decision.local === undefined) throw new Error(`agent "${this.id}": Local step without prompt assembly`)
+    const { assembly, toolStep } = decision.local
     let firstAttempt = true
     while (true) {
       const { config, preparedCall } = await this.prepareRequest(turn, step, decision.selection, signal)
@@ -571,7 +638,7 @@ export class ReactLoopAgent implements Agent {
         try {
           const result = await this.loopCtx.tools.execute({
             calls: toolCalls, signal, agent: this, log: { turn, step },
-            maxParallelToolCalls, toolStep: decision.toolStep,
+            maxParallelToolCalls, toolStep,
           })
           for (const context of result.additionalContexts) {
             this.inbox.splice('next-step', this.inbox.nextStep.length, 0, [context])
@@ -588,6 +655,129 @@ export class ReactLoopAgent implements Agent {
         if (!live.ended) live.abandon()
         throw error
       }
+    }
+  }
+
+  /**
+   * Execute one external-provider step without Local prompt or tool schemas.
+   * The loop owns DSH request records, user admission, and durable assistant
+   * settlement; the executor owns its private provider thread and tools.
+   */
+  private async externalStep(
+    decision: Extract<PreparedStep, { kind: 'enter' }>,
+    executor: ExternalTurnExecutor,
+    selection: ExternalTurnSelection,
+  ): Promise<StepEndReason> {
+    /* v8 ignore next -- private callers establish the running phase before executing a step */
+    if (this.phase.kind !== 'running') throw new Error(`agent "${this.id}": step outside running phase`)
+    const { turn, step, abort: { signal } } = this.phase
+    const cwd = this.session.header.cwd
+    if (cwd === undefined || cwd.length === 0) {
+      throw new Error(`external provider "${selection.provider}" requires a verified local workspace`)
+    }
+    const workspace = await executor.resolveWorkspace(this.session, cwd, signal)
+    signal.throwIfAborted()
+    if (workspace.identity.length === 0 || workspace.cwd.length === 0) {
+      throw new Error(`external provider "${selection.provider}" did not resolve a stable DSH workspace`)
+    }
+    const config: LlmCallConfig = {
+      provider: selection.provider,
+      model: selection.model,
+      ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort },
+    }
+    const header = canonicalHeader({ config })
+    const baseline = this.session.requestHeader()
+    if (!this.requestHeaderLogged) {
+      this.session.append('request/header', { header, reason: baseline === undefined ? 'initial' : 'resume' })
+      this.requestHeaderLogged = true
+    } else if (baseline === undefined || !headerEquals(baseline, header)) {
+      const startsSeries = baseline === undefined
+        || baseline.config.provider !== config.provider
+        || baseline.config.model !== config.model
+      this.session.append('request/header', { header, reason: 'change', ...startsSeries ? { startsSeries: true } : {} })
+    }
+    const previousContext = this.session.requestContext()
+    if (previousContext?.provider !== config.provider || previousContext.model !== config.model) {
+      this.session.append('request/context', { provider: config.provider, model: config.model })
+    }
+    this.requestSurfaceGeneration = this.session.surface.contentGeneration
+    for (const message of decision.messages) {
+      this.session.append('user/message', message, { surfaceOp: 'append' })
+    }
+    const source = { provider: selection.provider, model: selection.model }
+    const live = new AssistantStreamAttempt(
+      this.session.id,
+      ++this.assistantAttemptCounter,
+      () => ++this.assistantStreamRevision,
+      turn,
+      step,
+      (frame) => { this.dispatch.emit('agent/assistant-stream', { frame }) },
+    )
+    let emittedText = ''
+    const appendText = (text: string): void => {
+      if (text.length === 0) return
+      if (emittedText.length === 0) live.push({ type: 'block-start', index: 0, blockType: 'text' })
+      live.push({ type: 'text-delta', index: 0, text })
+      emittedText += text
+    }
+    live.start()
+    try {
+      const result = await executor.executeTurn({
+        agent: this,
+        session: this.session,
+        turn,
+        step,
+        selection,
+        messages: decision.messages,
+        workspaceIdentity: workspace.identity,
+        cwd: workspace.cwd,
+        signal,
+        publish: {
+          textDelta: appendText,
+          event: (event) => { this.dispatch.emit('agent/external-turn-event', { turn, step, event }) },
+        },
+      })
+      signal.throwIfAborted()
+      if (emittedText.length > 0 && emittedText !== result.text) {
+        throw new Error('external turn stream and final public answer did not agree')
+      }
+      if (emittedText.length === 0) appendText(result.text)
+      if (emittedText.length === 0) throw new Error('external provider completed without a public final answer')
+      live.push({ type: 'block-end', index: 0, block: { type: 'text', text: emittedText } })
+      if (result.usage !== undefined) live.push({ type: 'usage', usage: result.usage })
+      live.push({ type: 'finish', reason: { kind: result.reason === 'max-tokens' ? 'max-tokens' : 'stop' } })
+      const message = createAssistantMessage({ content: live.blocks(), source })
+      live.settle('assistant/message', () => this.session.append('assistant/message', {
+        turn,
+        step,
+        message,
+        ...live.usage === undefined ? {} : { usage: live.usage },
+        stream: live.stream,
+      }, { surfaceOp: 'append' }).seq)
+      return result.reason === 'max-tokens' ? { kind: 'max-tokens' } : { kind: 'completed' }
+    } catch (error: unknown) {
+      try {
+        const content = signal.aborted ? live.interruptedBlocks() : []
+        if (content.length > 0) {
+          live.settle('assistant/message', () => this.session.append('assistant/message', {
+            turn,
+            step,
+            message: createAssistantMessage({ content, source }),
+            interrupted: true,
+            ...live.usage === undefined ? {} : { usage: live.usage },
+            stream: live.stream,
+          }, { surfaceOp: 'append' }).seq)
+        } else {
+          live.settle('assistant/attempt', () => this.session.append('assistant/attempt', { turn, step, stream: live.stream }).seq)
+        }
+      } catch (settlementError: unknown) {
+        throw new AggregateError(
+          [error, settlementError],
+          'External turn failed and its durable settlement was rejected',
+          { cause: error },
+        )
+      }
+      throw error
     }
   }
 

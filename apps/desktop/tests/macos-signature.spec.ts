@@ -46,6 +46,22 @@ describe('desktop macOS release signature', () => {
     vi.unstubAllEnvs()
   })
 
+  it('keeps the Custom macOS identity out of release builds and update feeds', async () => {
+    const { localUnsignedPackageEnvironment } = await import('../scripts/desktop-package-environment.mjs')
+    const { createElectronBuilderConfig } = await import('../scripts/electron-builder-config.mjs')
+    const env = localUnsignedPackageEnvironment({ ...RELEASE_ENVIRONMENT, DSH_DESKTOP_CUSTOM: '1' })
+    const config = createElectronBuilderConfig(env, 'darwin', 'arm64')
+    expect(config).toMatchObject({
+      appId: 'dev.dsh.desktop.custom', productName: 'DeepSeek Harness', publish: null,
+      mac: { identity: '-', notarize: false },
+      extraMetadata: { dshDesktopAppId: 'dev.dsh.desktop.custom', dshDesktopProductFlavor: 'ds-harness' },
+    })
+    expect(config.extraMetadata).not.toHaveProperty('dshMandatoryUpdatePolicy')
+    expect(portablePath(config.directories.output)).toContain('/targets/mac-arm64/custom-artifacts')
+    expect(() => createElectronBuilderConfig({ ...env, DSH_DESKTOP_UNSIGNED: '0' }, 'darwin', 'arm64')).toThrow(/Custom Desktop/u)
+    await validateConfiguration(config, { isEnabled: false })
+  })
+
   it('loads release identifiers from the environment and requires code signing', async () => {
     const { createElectronBuilderConfig } = await import('../electron-builder.config.mjs')
     const config = createElectronBuilderConfig(RELEASE_ENVIRONMENT, 'darwin', 'arm64')

@@ -47,8 +47,8 @@
   overflow: hidden;
   color: var(--dsw-alias-label-primary);
   font-family: inherit;
-  font-size: 14px;
-  line-height: 22px;
+  font-size: clamp(12px, var(--dsh-content-font-size, 14px), 20px);
+  line-height: max(22px, calc(1em + 8px));
 }
 
 @media (hover: hover) {
@@ -153,8 +153,8 @@
 .navTitle {
   grid-area: title;
   padding: 22px 12px 8px 24px;
-  font-size: 16px;
-  line-height: 24px;
+  font-size: clamp(14px, calc(var(--dsh-content-font-size, 14px) + 2px), 22px);
+  line-height: max(24px, calc(1em + 8px));
   font-weight: 500;
   color: var(--dsw-alias-label-primary);
 }
@@ -174,7 +174,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 40px;
+  min-height: 40px;
   padding: 9px 16px 9px 12px;
   box-sizing: border-box;
   border: none;
@@ -182,8 +182,8 @@
   background: transparent;
   cursor: pointer;
   font-family: inherit;
-  font-size: 14px;
-  line-height: 22px;
+  font-size: clamp(12px, var(--dsh-content-font-size, 14px), 20px);
+  line-height: max(22px, calc(1em + 8px));
   font-weight: 400;
   color: var(--dsw-alias-label-primary);
   text-align: left;

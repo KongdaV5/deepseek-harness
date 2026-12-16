@@ -591,6 +591,43 @@ describe('PiAiAdapter provider routing', () => {
 })
 
 describe('provider profile lifecycle', () => {
+  it.each(['off', 'low', 'medium', 'xhigh'])('sends explicit llama.cpp template controls for %s', async (effort) => {
+    let body: unknown
+    using fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      body = await new Request(url, init).json()
+      return new Response(textEvents.map(event => `data: ${event}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } })
+    })
+    const ctx = await harness('http://127.0.0.1:8080/v1', {
+      api: 'openai-completions',
+      models: [{
+        id: 'local-qwen', contextWindow: 65536, maxTokens: 24576,
+        reasoningEfforts: { off: null, low: 'low', medium: 'medium', xhigh: 'xhigh' },
+        compat: {
+          supportsDeveloperRole: false, supportsReasoningEffort: true,
+          thinkingFormat: 'chat-template',
+          chatTemplateKwargs: {
+            enable_thinking: { $var: 'thinking.enabled' }, preserve_thinking: true,
+            reasoning_effort: { $var: 'thinking.effort' },
+          },
+        },
+      }],
+    })
+    await assemble(ctx, {
+      provider: 'deepseek', model: 'local-qwen',
+      reasoningEffort: brandString<ReasoningEffortId>(effort), messages: [],
+    })
+    expect(fetchSpy).toHaveBeenCalledOnce()
+    expect(body).toMatchObject({
+      chat_template_kwargs: {
+        enable_thinking: effort !== 'off', preserve_thinking: true,
+        ...effort === 'off' ? {} : { reasoning_effort: effort },
+      },
+    })
+    if (effort === 'off') {
+      expect(body).not.toHaveProperty('chat_template_kwargs.reasoning_effort')
+    }
+  })
+
   it('keeps adapter helpers off the package root', () => {
     for (const helper of [
       'resolveProfiles',

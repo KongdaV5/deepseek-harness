@@ -973,9 +973,15 @@ describe('ConversationRoot resident composer', () => {
     act(() => { fireResize(content, 1199.75) })
     expect(content.style.getPropertyValue('--dsh-conversation-column-width')).toBe('1200px')
     expect(readWidth.mock.contexts).not.toContain(content)
-    // No dragged preference: the user-width override stays absent so the
-    // adaptive clamp term applies.
-    expect(content.style.getPropertyValue('--dsh-chat-user-width')).toBe('')
+    expect(content.style.getPropertyValue('--dsh-chat-user-width')).toBe('912px')
+    act(() => { fireResize(content, 600) })
+    expect(content.style.getPropertyValue('--dsh-chat-user-width')).toBe('568px')
+    localStorage.setItem('dsh.conversation.contentWidth', '640')
+    act(() => { fireResize(content, 1200) })
+    expect(content.style.getPropertyValue('--dsh-chat-user-width')).toBe('827px')
+    act(() => { fireResize(content, 1500) })
+    expect(content.style.getPropertyValue('--dsh-chat-user-width')).toBe('927px')
+    expect(localStorage.getItem('dsh.conversation.contentWidth')).toBe('640')
   })
 
   it('drag → persist → window clamp round-trip on a width handle', () => {
@@ -996,32 +1002,30 @@ describe('ConversationRoot resident composer', () => {
     Element.prototype.releasePointerCapture = function () { captured.delete(this) }
     Element.prototype.hasPointerCapture = function () { return captured.has(this) }
     try {
-      // Base resolves from the adaptive clamp: min(1600*0.64, 880) = 880.
-      // Dragging the right handle outward by 25px widens by 2×25 = 50 → 930,
-      // inside both bounds (max = 1600 − 176 = 1424 keeps the handles on-column).
+      // The 880px baseline gains 240px of spare width, then the centered drag adds 50px.
       fireEvent.pointerDown(handle, { pointerId: 1, clientX: 800, clientY: 300 })
       fireEvent.pointerMove(handle, { pointerId: 1, clientX: 825, clientY: 300 })
       expect(handle.style.getPropertyValue('--dsh-width-handle-pointer-y')).toBe('300px')
       fireEvent.pointerUp(handle, { pointerId: 1, clientX: 825, clientY: 300 })
       expect(handle.hasAttribute('data-dragging')).toBe(false)
-      expect(content.style.getPropertyValue('--dsh-chat-user-width')).toBe('930px')
-      expect(localStorage.getItem('dsh.conversation.contentWidth')).toBe('930')
-      // Window shrinks: the displayed width re-clamps (900 − 176 = 724) but the
+      expect(content.style.getPropertyValue('--dsh-chat-user-width')).toBe('1170px')
+      expect(localStorage.getItem('dsh.conversation.contentWidth.manual')).toBe('1170')
+      // Window shrinks: the displayed width re-clamps (900 − 116 = 784) but the
       // preference stays.
       Object.defineProperty(content, 'offsetWidth', { value: 900, configurable: true })
       act(() => { fireResize(content, 900) })
-      expect(content.style.getPropertyValue('--dsh-chat-user-width')).toBe('724px')
-      expect(localStorage.getItem('dsh.conversation.contentWidth')).toBe('930')
+      expect(content.style.getPropertyValue('--dsh-chat-user-width')).toBe('784px')
+      expect(localStorage.getItem('dsh.conversation.contentWidth.manual')).toBe('1170')
       // A press without travel (a real double-click delivers two such
       // press/release rounds) must not commit the clamped display value over
       // the stored preference.
       fireEvent.pointerDown(handle, { pointerId: 1, clientX: 800, clientY: 300 })
       fireEvent.pointerUp(handle, { pointerId: 1, clientX: 800, clientY: 300 })
-      expect(localStorage.getItem('dsh.conversation.contentWidth')).toBe('930')
-      expect(content.style.getPropertyValue('--dsh-chat-user-width')).toBe('724px')
+      expect(localStorage.getItem('dsh.conversation.contentWidth.manual')).toBe('1170')
+      expect(content.style.getPropertyValue('--dsh-chat-user-width')).toBe('784px')
       // No reset affordance on the handle: double-click leaves the preference alone.
       fireEvent.doubleClick(handle)
-      expect(localStorage.getItem('dsh.conversation.contentWidth')).toBe('930')
+      expect(localStorage.getItem('dsh.conversation.contentWidth.manual')).toBe('1170')
     } finally {
       for (const [name, descriptor] of originals) {
         if (descriptor === undefined) Reflect.deleteProperty(Element.prototype, name)
@@ -1051,15 +1055,15 @@ describe('ConversationRoot resident composer', () => {
       ? { paddingInlineEnd: inset } as CSSStyleDeclaration
       : computed(element, pseudo))
     try {
-      // The reserve holds the column's end edge: 25px outward on the start handle moves the start edge 25px → 880 + 25.
+      // The reserve holds the column's end edge: 25px outward on the start handle moves the start edge 25px → 1120 + 25.
       fireEvent.pointerDown(handle, { pointerId: 1, clientX: 400, clientY: 300 })
       fireEvent.pointerUp(handle, { pointerId: 1, clientX: 375, clientY: 300 })
-      expect(content.style.getPropertyValue('--dsh-chat-user-width')).toBe('905px')
-      // Without the inset the column is centered and both edges move: 905 + 2 × 10.
+      expect(content.style.getPropertyValue('--dsh-chat-user-width')).toBe('1145px')
+      // Without the inset the column is centered and both edges move: 1145 + 2 × 10.
       inset = '0px'
       fireEvent.pointerDown(handle, { pointerId: 1, clientX: 400, clientY: 300 })
       fireEvent.pointerUp(handle, { pointerId: 1, clientX: 390, clientY: 300 })
-      expect(content.style.getPropertyValue('--dsh-chat-user-width')).toBe('925px')
+      expect(content.style.getPropertyValue('--dsh-chat-user-width')).toBe('1165px')
     } finally {
       for (const [name, descriptor] of originals) {
         if (descriptor === undefined) Reflect.deleteProperty(Element.prototype, name)

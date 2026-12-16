@@ -378,6 +378,91 @@ describe('Zstandard frame structure', () => {
 })
 
 describe('JsonlSessionPersistence: default Zstandard encoding', () => {
+  it.each([4, 5])('replays Custom v%i metadata and appends to the selected generation after restart', async (version) => {
+    const root = await freshRoot()
+    const m = meta('custom-history', '/work')
+    const path = generationLogPath(root, m.cwd, m.id, version, 'zstd')
+    await mkdir(sessionDir(root, m.cwd, m.id), { recursive: true })
+    const metadata = [
+      { type: 'codex/subscription-state', data: { state: { generation: 7 } } },
+      { type: 'task/checkpoint', data: { checkpoint: { completedSteps: [] } } },
+      { type: 'task/result-manifest', data: { manifest: { revision: 2 } } },
+    ]
+    const turn = oneTurnLog()
+    const rows = metadata.map((item, i) => ({
+      ...item, type: version === 4 ? `plugin:${item.type}` : item.type, seq: turn.length + i, time: 10 + i,
+    }))
+    const header = await compressZstdFrame(JSON.stringify({ ...toHeaderLine(m), version }) + '\n')
+    const body = await compressZstdFrame([...turn, ...rows].map(row => JSON.stringify(row)).join('\n') + '\n')
+    const original = Buffer.concat([header, body])
+    await writeFile(path, original)
+    const ctx = await mount(root)
+    await expect(ctx.sessionPersistence.stat(m.id)).resolves.toMatchObject({ header: { version: 4 }, location: { path } })
+    const expected = [...turn, ...rows.map((row, i) => ({ ...row, type: `plugin:${metadata[i]?.type}`, ignorable: true }))]
+    expect((await readAll(ctx.sessionPersistence, m.id)).events).toEqual(expected)
+    expect(await readFile(path)).toEqual(original)
+    const writer = await ctx.sessionPersistence.open(m.id, 'write')
+    const next = { type: 'turn/start', seq: SessionSeq(expected.length), time: 20, data: { turn: 2 } } as const
+    try { await writer.append([next]) } finally { await writer.close() }
+    const restarted = await mount(root)
+    expect((await readAll(restarted.sessionPersistence, m.id)).events).toEqual([...expected, next])
+    expect((await readFile(path)).subarray(0, original.length)).toEqual(original)
+    if (version === 5) await expect(stat(logPath(root, m.cwd, m.id, 'zstd'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('repairs and extends only V5 when an older V4 generation coexists', async () => {
+    const root = await freshRoot()
+    const m = meta('custom-repair')
+    const ctx = await mount(root)
+    const v4 = logPath(root, m.cwd, m.id, 'zstd')
+    const v5 = generationLogPath(root, m.cwd, m.id, 5, 'zstd')
+    await mkdir(sessionDir(root, m.cwd, m.id), { recursive: true })
+    const original = await compressZstdFrame(JSON.stringify(toHeaderLine(m)) + '\n')
+    await writeFile(v4, original)
+    const header = await compressZstdFrame(JSON.stringify({ ...toHeaderLine(m), version: 5 }) + '\n')
+    await writeFile(v5, Buffer.concat([header, MAGIC.subarray(0, 2)]))
+    const writer = await ctx.sessionPersistence.open(m.id, 'write')
+    try { await writer.append(oneTurnLog()) } finally { await writer.close() }
+    expect(await readFile(v4)).toEqual(original)
+    expect(scanZstdFrames(await readFile(v5)).tornStart).toBeUndefined()
+    expect((await readAll((await mount(root)).sessionPersistence, m.id)).events).toEqual(oneTurnLog())
+  })
+
+  it('rejects a foreign Custom V5 delivery watermark', async () => {
+    const root = await freshRoot()
+    const m = meta('custom-delivery')
+    const path = generationLogPath(root, m.cwd, m.id, 5, 'zstd')
+    await mkdir(sessionDir(root, m.cwd, m.id), { recursive: true })
+    const rows = [
+      { type: 'feedback/record', seq: 0, time: 1, data: {} },
+      { type: 'session-log-deepseek/delivery-accepted', seq: 1, time: 2,
+        data: { sessionId: 'other', sessionFormatVersion: 5, throughSeq: 0 } },
+    ]
+    await writeFile(path, Buffer.concat([
+      await compressZstdFrame(JSON.stringify({ ...toHeaderLine(m), version: 5 }) + '\n'),
+      await compressZstdFrame(rows.map(row => JSON.stringify(row)).join('\n') + '\n'),
+    ]))
+    const ctx = await mount(root)
+    await expect(readAll(ctx.sessionPersistence, m.id)).rejects.toThrow('wrong Session')
+  })
+
+  it('refuses mismatched V5 headers and malformed metadata without tail repair', async () => {
+    const root = await freshRoot()
+    const m = meta('custom-damaged')
+    const path = generationLogPath(root, m.cwd, m.id, 5, 'zstd')
+    await mkdir(sessionDir(root, m.cwd, m.id), { recursive: true })
+    const ctx = await mount(root)
+    for (const version of [4, 5]) {
+      const original = Buffer.concat([
+        await compressZstdFrame(JSON.stringify({ ...toHeaderLine(m), version }) + '\n'),
+        await compressZstdFrame(JSON.stringify({ type: 'task/checkpoint', seq: 0, time: 1, data: {} }) + '\n'),
+      ])
+      await writeFile(path, original)
+      await expect(ctx.sessionPersistence.open(m.id, 'write')).rejects.toThrow(version === 4 ? /identifies v5/ : /invalid Custom/)
+      expect(await readFile(path)).toEqual(original)
+    }
+  })
+
   it('materializes an explicitly durable empty session as one header frame', async () => {
     const root = await freshRoot()
     const ctx = await mount(root)
